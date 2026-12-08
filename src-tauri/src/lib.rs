@@ -2,6 +2,7 @@ use chrono::{Duration, Utc};
 use huiyi_core::ai;
 use huiyi_core::audio::AudioFrame;
 use huiyi_core::export::{self, ExportFormat};
+use huiyi_core::glossary::{Glossary, Term};
 use huiyi_core::import::{self, ImportOptions};
 use huiyi_core::keys::KeyStore;
 use huiyi_core::listen::{ListenEngine, SegmentEngine, SpeechSegment};
@@ -467,7 +468,7 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
         ));
     }
     let language = settings.asr_language.trim();
-    let listen = ListenEngine::create(
+    let listen = ListenEngine::create_with(
         &models,
         model,
         4,
@@ -476,6 +477,8 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
         } else {
             Some(language)
         },
+        settings.speaker_voices,
+        settings.glossary_on,
     )
     .map_err(|error| error.to_string())?;
     let store = SessionStore::open(state.paths.sessions()).map_err(|error| error.to_string())?;
@@ -828,6 +831,8 @@ fn import_media(path: String, state: State<'_, AppState>) -> Result<SessionSumma
         },
         keep_audio: true,
         title: None,
+        speaker_voices: settings.speaker_voices,
+        glossary: settings.glossary_on,
     };
     // 导入可能持续很久，用独立的会议库实例，不占着界面用的那把锁。
     let store = SessionStore::open(state.paths.sessions()).map_err(|error| error.to_string())?;
@@ -997,6 +1002,73 @@ fn set_session_template(
 fn delete_session(id: String, state: State<'_, AppState>) -> Result<bool, String> {
     let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
     guard.delete_session(&id).map_err(|error| error.to_string())
+}
+
+fn glossary_file(state: &AppState) -> std::path::PathBuf {
+    huiyi_core::glossary::file_in(&state.paths.roaming)
+}
+
+#[tauri::command]
+fn list_glossary(state: State<'_, AppState>) -> Vec<Term> {
+    Glossary::load(&glossary_file(&state)).terms
+}
+
+#[tauri::command]
+fn save_glossary_term(term: Term, state: State<'_, AppState>) -> Result<Vec<Term>, String> {
+    let path = glossary_file(&state);
+    let mut glossary = Glossary::load(&path);
+    if !glossary.upsert(term) {
+        return Err("术语不能为空".into());
+    }
+    glossary.save(&path).map_err(|error| error.to_string())?;
+    Ok(glossary.terms)
+}
+
+#[tauri::command]
+fn delete_glossary_term(term: String, state: State<'_, AppState>) -> Result<Vec<Term>, String> {
+    let path = glossary_file(&state);
+    let mut glossary = Glossary::load(&path);
+    glossary.remove(&term);
+    glossary.save(&path).map_err(|error| error.to_string())?;
+    Ok(glossary.terms)
+}
+
+#[tauri::command]
+fn list_todos(state: State<'_, AppState>) -> Result<Vec<huiyi_core::todos::TodoEntry>, String> {
+    let guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    Ok(huiyi_core::todos::collect(&guard))
+}
+
+#[tauri::command]
+fn set_todo_done(
+    session_id: String,
+    index: usize,
+    done: bool,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    huiyi_core::todos::set_done(&mut guard, &session_id, index, done)
+        .map_err(|error| error.to_string())
+}
+
+/// 把未完成的待办导出成 `.ics`，写进「下载」文件夹。
+#[tauri::command]
+fn export_todos(state: State<'_, AppState>) -> Result<ExportResult, String> {
+    let guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    let entries = huiyi_core::todos::collect(&guard);
+    if entries.iter().all(|entry| entry.done) {
+        return Err("没有未完成的待办".into());
+    }
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| state.paths.roaming.clone());
+    let path = dir.join("会译待办.ics");
+    std::fs::write(&path, huiyi_core::todos::ics(&entries))
+        .map_err(|error| error.to_string())?;
+    Ok(ExportResult {
+        path: path.display().to_string(),
+        format: "ics".into(),
+    })
 }
 
 #[tauri::command]
@@ -1241,6 +1313,12 @@ pub fn run() {
             session_voices,
             set_session_template,
             delete_session,
+            list_glossary,
+            save_glossary_term,
+            delete_glossary_term,
+            list_todos,
+            set_todo_done,
+            export_todos,
             open_data_dir,
             create_demo_session,
         ])

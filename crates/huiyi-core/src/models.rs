@@ -302,6 +302,19 @@ impl ModelStore {
             .unwrap_or(false)
     }
 
+    /// 声纹模型（CAM++）的路径；文件不在时退回模型目录下的同名路径。
+    pub fn speaker_model_path(&self) -> PathBuf {
+        self.path_of(SPEAKER_FILE)
+    }
+
+    pub fn is_speaker_ready(&self) -> bool {
+        SHARED_FILES
+            .iter()
+            .find(|file| file.relative_path == SPEAKER_FILE)
+            .map(|file| self.file_ready(file))
+            .unwrap_or(false)
+    }
+
     /// 只补齐 Silero VAD（约 1.8 MB），用于先验证断句而不下载整套识别模型。
     pub fn ensure_vad(
         &self,

@@ -4,6 +4,7 @@ import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  GlossaryTerm,
   NoteTemplate,
   ProviderPreset,
 } from "./types";
@@ -43,6 +44,9 @@ interface Props {
   onDuplicateTemplate: (id: string) => void;
   onDeleteTemplate: (id: string) => void;
   onSaveTemplate: (template: NoteTemplate) => void;
+  glossary: GlossaryTerm[];
+  onSaveGlossaryTerm: (term: GlossaryTerm) => void;
+  onDeleteGlossaryTerm: (term: string) => void;
 }
 
 export function SettingsView(props: Props) {
@@ -148,6 +152,20 @@ export function SettingsView(props: Props) {
               <option value="NumberOnly">仅编号</option>
             </select>
           </Field>
+
+          <Toggle
+            label="按声音区分发言人"
+            hint="用声纹把不同的人标成发言人 1、2…；需要下载声纹模型。"
+            checked={settings.speakerVoices}
+            onChange={(value) => props.onChange({ speakerVoices: value })}
+          />
+
+          <Toggle
+            label="自动纠正词库里的词"
+            hint="识别时把常听错的名字、术语替换成词库里的标准写法。"
+            checked={settings.glossaryOn}
+            onChange={(value) => props.onChange({ glossaryOn: value })}
+          />
 
           <Toggle
             label="同时听麦克风"
@@ -259,6 +277,18 @@ export function SettingsView(props: Props) {
           <p className="hint">
             自己的模板只保存关注点和分区要求；内置模板始终可用。
           </p>
+        </section>
+
+        <section className="card">
+          <h2>词库</h2>
+          <p className="muted">
+            把常听错的名字、公司名、术语加进来；识别时会自动替换成标准写法。
+          </p>
+          <GlossaryEditor
+            glossary={props.glossary}
+            onSave={props.onSaveGlossaryTerm}
+            onDelete={props.onDeleteGlossaryTerm}
+          />
         </section>
 
         <section className="card ai-card">
@@ -464,6 +494,87 @@ export function SettingsView(props: Props) {
             打开数据目录
           </button>
         </section>
+      </div>
+    </div>
+  );
+}
+
+function GlossaryEditor({
+  glossary,
+  onSave,
+  onDelete,
+}: {
+  glossary: GlossaryTerm[];
+  onSave: (term: GlossaryTerm) => void;
+  onDelete: (term: string) => void;
+}) {
+  const [term, setTerm] = useState("");
+  const [aliases, setAliases] = useState("");
+  const [misheard, setMisheard] = useState("");
+
+  const split = (value: string) =>
+    value
+      .split(/[,，、;；\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+
+  const add = () => {
+    const name = term.trim();
+    if (!name) return;
+    const next: GlossaryTerm = {
+      term: name,
+      aliases: split(aliases),
+      misheard: split(misheard),
+    };
+    onSave(next);
+    setTerm("");
+    setAliases("");
+    setMisheard("");
+  };
+
+  return (
+    <div className="glossary">
+      <div className="glossary-form">
+        <input
+          value={term}
+          onChange={(event) => setTerm(event.target.value)}
+          placeholder="标准写法，例如 会译"
+        />
+        <input
+          value={aliases}
+          onChange={(event) => setAliases(event.target.value)}
+          placeholder="别名，逗号分隔，例如 汇译、会意"
+          spellCheck={false}
+        />
+        <input
+          value={misheard}
+          onChange={(event) => setMisheard(event.target.value)}
+          placeholder="常听错成，逗号分隔"
+          spellCheck={false}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") add();
+          }}
+        />
+        <button className="primary small" onClick={add} disabled={!term.trim()}>
+          添加
+        </button>
+      </div>
+
+      <div className="template-list">
+        {glossary.map((item) => (
+          <div key={item.term} className="template-row">
+            <span className="template-name">{item.term}</span>
+            <span className="muted">
+              {[...item.aliases, ...item.misheard].join(" / ") || "—"}
+            </span>
+            <button className="ghost small" onClick={() => onDelete(item.term)}>
+              删除
+            </button>
+          </div>
+        ))}
+        {glossary.length === 0 && (
+          <p className="muted">还没有词条。把常听错的名字加进来试试。</p>
+        )}
       </div>
     </div>
   );

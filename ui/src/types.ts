@@ -209,6 +209,24 @@ export interface VoiceInfo {
   lines: number;
 }
 
+export interface GlossaryTerm {
+  term: string;
+  aliases: string[];
+  misheard: string[];
+}
+
+export interface TodoEntry {
+  sessionId: string;
+  sessionTitle: string;
+  startedAt: string;
+  index: number;
+  text: string;
+  owner?: string | null;
+  due?: string | null;
+  t?: number | null;
+  done: boolean;
+}
+
 export interface MicPayload {
   level: number | null;
   error: string | null;

@@ -3,8 +3,10 @@
 pub mod ai;
 pub mod asr;
 pub mod audio;
+pub mod diarize;
 pub mod error;
 pub mod export;
+pub mod glossary;
 pub mod import;
 pub mod keys;
 pub mod listen;
@@ -19,6 +21,7 @@ pub mod session;
 pub mod settings;
 pub mod speakers;
 pub mod templates;
+pub mod todos;
 pub mod translate;
 pub mod vad;
 

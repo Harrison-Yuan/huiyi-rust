@@ -4,6 +4,7 @@ import type {
   AppInfo,
   AppSettings,
   ExportResult,
+  GlossaryTerm,
   MeetingState,
   MeetingStatus,
   NoteTemplate,
@@ -12,6 +13,7 @@ import type {
   Session,
   SessionGroup,
   SessionSummary,
+  TodoEntry,
   VoiceInfo,
 } from "./types";
 
@@ -76,4 +78,13 @@ export const api = {
   setSessionTemplate: (id: string, templateId: string) =>
     invoke<void>("set_session_template", { id, templateId }),
   deleteSession: (id: string) => invoke<boolean>("delete_session", { id }),
+  listGlossary: () => invoke<GlossaryTerm[]>("list_glossary"),
+  saveGlossaryTerm: (term: GlossaryTerm) =>
+    invoke<GlossaryTerm[]>("save_glossary_term", { term }),
+  deleteGlossaryTerm: (term: string) =>
+    invoke<GlossaryTerm[]>("delete_glossary_term", { term }),
+  listTodos: () => invoke<TodoEntry[]>("list_todos"),
+  setTodoDone: (sessionId: string, index: number, done: boolean) =>
+    invoke<boolean>("set_todo_done", { sessionId, index, done }),
+  exportTodos: () => invoke<ExportResult>("export_todos"),
 };

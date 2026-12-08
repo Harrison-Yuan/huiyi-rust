@@ -34,6 +34,10 @@ pub struct ImportOptions {
     pub keep_audio: bool,
     /// 标题；默认用文件名。
     pub title: Option<String>,
+    /// 是否按声音分人。
+    pub speaker_voices: bool,
+    /// 是否应用词库纠正。
+    pub glossary: bool,
 }
 
 impl Default for ImportOptions {
@@ -44,6 +48,8 @@ impl Default for ImportOptions {
             language: None,
             keep_audio: true,
             title: None,
+            speaker_voices: true,
+            glossary: true,
         }
     }
 }
@@ -107,7 +113,7 @@ fn import_into(
     }
     let seconds = samples.len() as f64 / SAMPLE_RATE as f64;
 
-    let mut listen = ListenEngine::create(
+    let mut listen = ListenEngine::create_with(
         models,
         options.model,
         options.threads,
@@ -115,6 +121,8 @@ fn import_into(
             .language
             .as_deref()
             .filter(|code| !code.is_empty() && !code.eq_ignore_ascii_case("auto")),
+        options.speaker_voices,
+        options.glossary,
     )?;
     let mut heard: Vec<HeardLine> = Vec::new();
     let mut fed = 0usize;
@@ -153,7 +161,13 @@ fn import_into(
             src: line.text.clone(),
             src_lang: line.lang.clone(),
             dst_lang: "zh-CN".into(),
+            voice: line.voice,
             end: Some(round2(line.end)),
+            fixes: if line.fixes.is_empty() {
+                None
+            } else {
+                Some(line.fixes.clone())
+            },
             ..TranscriptLine::default()
         })
         .collect();

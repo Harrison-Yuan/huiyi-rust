@@ -6,8 +6,11 @@
 
 use crate::asr::{Recognizer, SAMPLE_RATE};
 use crate::audio::{AudioFrame, AudioSource};
+use crate::diarize::{Tagger, Voiceprints};
 use crate::error::Result;
+use crate::glossary::Glossary;
 use crate::models::{AsrModel, ModelStore};
+use crate::session::LineFix;
 use crate::vad::{Vad, VadOptions};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -46,6 +49,10 @@ pub struct HeardLine {
     /// 从开始收听算起的秒数。
     pub start: f64,
     pub end: f64,
+    /// 声纹分出来的声音编号（从 0 开始）；没启用分人时为 None。
+    pub voice: Option<i32>,
+    /// 词库改过的词。
+    pub fixes: Vec<LineFix>,
 }
 
 /// 收听过程中产生的事件。
@@ -229,13 +236,46 @@ impl ListenEngine {
         threads: usize,
         language: Option<&str>,
     ) -> Result<Self> {
+        Self::create_with(store, model, threads, language, false, false)
+    }
+
+    /// `speaker_voices` 打开声纹分人，`glossary` 打开词库纠正。
+    pub fn create_with(
+        store: &ModelStore,
+        model: AsrModel,
+        threads: usize,
+        language: Option<&str>,
+        speaker_voices: bool,
+        glossary: bool,
+    ) -> Result<Self> {
         let recognizer = Arc::new(Recognizer::create(store, model, threads, language)?);
+        let voiceprints = if speaker_voices {
+            match Voiceprints::create(store) {
+                Ok(prints) => Some(Arc::new(prints)),
+                Err(error) => {
+                    crate::log::debug(format!("voices: 声纹不可用 ({error})"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let glossary = if glossary {
+            let loaded = Glossary::load(&crate::glossary::file_in(&crate::paths::paths().roaming));
+            if loaded.is_empty() {
+                None
+            } else {
+                Some(Arc::new(loaded))
+            }
+        } else {
+            None
+        };
         let (sender, receiver) = mpsc::channel::<Job>();
         let events = Arc::new(Mutex::new(Vec::new()));
         let worker_events = Arc::clone(&events);
         let worker = thread::Builder::new()
             .name("huiyi-listen".into())
-            .spawn(move || run_worker(receiver, recognizer, worker_events))
+            .spawn(move || run_worker(receiver, recognizer, worker_events, voiceprints, glossary))
             .map_err(|error| {
                 crate::error::CoreError::Message(format!("无法启动识别线程：{error}"))
             })?;
@@ -371,22 +411,25 @@ fn run_worker(
     receiver: Receiver<Job>,
     recognizer: Arc<Recognizer>,
     events: Arc<Mutex<Vec<ListenEvent>>>,
+    voices: Option<Arc<Voiceprints>>,
+    glossary: Option<Arc<Glossary>>,
 ) {
+    let mut tagger = Tagger::with_default_threshold();
     while let Ok(job) = receiver.recv() {
         let event = match job {
             Job::Partial {
                 source,
                 samples,
                 start,
-                ..
             } => {
                 let recognized = recognizer.recognize(&samples);
-                if recognized.text.is_empty() {
+                let (text, _) = apply_glossary(&glossary, &recognized.text);
+                if text.is_empty() {
                     None
                 } else {
                     Some(ListenEvent::Partial {
                         source,
-                        text: recognized.text,
+                        text,
                         lang: recognized.lang,
                         start,
                     })
@@ -399,15 +442,23 @@ fn run_worker(
                 end,
             } => {
                 let recognized = recognizer.recognize(&samples);
-                if recognized.text.is_empty() {
+                let (text, fixes) = apply_glossary(&glossary, &recognized.text);
+                if text.is_empty() {
                     None
                 } else {
+                    // 声纹只在完整句子上算；太短的句子 embed 会直接返回 None。
+                    let voice = voices
+                        .as_ref()
+                        .and_then(|prints| prints.embed(&samples))
+                        .map(|embedding| tagger.assign(&embedding));
                     Some(ListenEvent::Final(HeardLine {
                         source,
-                        text: recognized.text,
+                        text,
                         lang: recognized.lang,
                         start,
                         end,
+                        voice,
+                        fixes,
                     }))
                 }
             }
@@ -419,6 +470,13 @@ fn run_worker(
             };
             events.push(event);
         }
+    }
+}
+
+fn apply_glossary(glossary: &Option<Arc<Glossary>>, text: &str) -> (String, Vec<LineFix>) {
+    match glossary {
+        Some(glossary) => glossary.apply(text),
+        None => (text.to_string(), Vec::new()),
     }
 }
 
@@ -445,6 +503,8 @@ mod tests {
             lang: "zh-CN".into(),
             start: 2.0,
             end: 3.5,
+            voice: None,
+            fixes: Vec::new(),
         };
         assert_eq!(line.source, AudioSource::Mic);
         assert!((line.end - line.start - 1.5).abs() < 1e-9);

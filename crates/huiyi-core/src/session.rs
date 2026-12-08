@@ -795,6 +795,25 @@ impl SessionStore {
         Ok(())
     }
 
+    /// 勾选/取消一条待办；找不到会议或待办时返回 false。
+    pub fn set_todo_done(&mut self, session_id: &str, index: usize, done: bool) -> Result<bool> {
+        let snapshot = {
+            let Some(session) = self.sessions.iter_mut().find(|item| item.id == session_id) else {
+                return Ok(false);
+            };
+            let Some(notes) = session.notes.as_mut() else {
+                return Ok(false);
+            };
+            let Some(item) = notes.todos.get_mut(index) else {
+                return Ok(false);
+            };
+            item.done = if done { Some(true) } else { None };
+            session.clone()
+        };
+        self.save(&snapshot)?;
+        Ok(true)
+    }
+
     /// 永久删除一场会议（文件夹、记录与组织信息）。
     pub fn delete_session(&mut self, session_id: &str) -> Result<bool> {
         let Some(index) = self.sessions.iter().position(|item| item.id == session_id) else {

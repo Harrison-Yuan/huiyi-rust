@@ -4,10 +4,12 @@ import { api } from "./api";
 import { LiveView } from "./LiveView";
 import { RecordsView } from "./RecordsView";
 import { SettingsView } from "./SettingsView";
+import { TodoView } from "./TodoView";
 import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  GlossaryTerm,
   MeetingEndedPayload,
   MeetingStartedPayload,
   MeetingStatePayload,
@@ -23,7 +25,7 @@ import type {
   TranscriptLine,
 } from "./types";
 
-type View = "records" | "live" | "settings";
+type View = "records" | "live" | "todos" | "settings";
 
 const MEDIA_PATTERN =
   /\.(wav|mp3|m4a|aac|flac|ogg|opus|wma|mp4|mov|mkv|webm|avi|wmv)$/i;
@@ -63,6 +65,7 @@ export function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [groups, setGroups] = useState<SessionGroup[]>([]);
   const [templates, setTemplates] = useState<NoteTemplate[]>([]);
+  const [glossary, setGlossary] = useState<GlossaryTerm[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -102,6 +105,7 @@ export function App() {
           nextMeeting,
           nextTemplates,
           nextGroups,
+          nextGlossary,
         ] = await Promise.all([
           api.appInfo(),
           api.loadSettings(),
@@ -110,6 +114,7 @@ export function App() {
           api.meetingStatus(),
           api.listTemplates(),
           api.listGroups(),
+          api.listGlossary(),
         ]);
         setInfo(nextInfo);
         setSettings(nextSettings);
@@ -118,6 +123,7 @@ export function App() {
         setMeeting(nextMeeting);
         setTemplates(nextTemplates);
         setGroups(nextGroups);
+        setGlossary(nextGlossary);
         setMeetingElapsed(nextMeeting.elapsedSeconds);
         if (nextMeeting.sessionId) {
           const live = await api.getSession(nextMeeting.sessionId);
@@ -741,6 +747,24 @@ export function App() {
     }
   };
 
+  const saveGlossaryTerm = async (term: GlossaryTerm) => {
+    try {
+      setGlossary(await api.saveGlossaryTerm(term));
+      setMessage(`词条「${term.term}」已保存`);
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const deleteGlossaryTerm = async (term: string) => {
+    try {
+      setGlossary(await api.deleteGlossaryTerm(term));
+      setMessage("词条已删除");
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
   const togglePlayLine = async (line: TranscriptLine) => {
     if (!session) return;
     if (playingLineId === line.id) {
@@ -775,6 +799,12 @@ export function App() {
           >
             <span>会议记录</span>
             <span className="nav-count">{sessions.length}</span>
+          </button>
+          <button
+            className={`nav-item ${view === "todos" ? "active" : ""}`}
+            onClick={() => setView("todos")}
+          >
+            <span>待办中心</span>
           </button>
           <button
             className={`nav-item ${view === "settings" ? "active" : ""}`}
@@ -867,6 +897,15 @@ export function App() {
             onPlayLine={(line) => void togglePlayLine(line)}
             onError={(message) => setError(message)}
           />
+        ) : view === "todos" ? (
+          <TodoView
+            onError={(message) => setError(message)}
+            onMessage={setMessage}
+            onOpenSession={(id) => {
+              void selectSession(id);
+              setView("records");
+            }}
+          />
         ) : settings ? (
           <SettingsView
             settings={settings}
@@ -903,6 +942,9 @@ export function App() {
             onDuplicateTemplate={(id) => void duplicateTemplate(id)}
             onDeleteTemplate={(id) => void removeTemplate(id)}
             onSaveTemplate={(template) => void saveTemplate(template)}
+            glossary={glossary}
+            onSaveGlossaryTerm={(term) => void saveGlossaryTerm(term)}
+            onDeleteGlossaryTerm={(term) => void deleteGlossaryTerm(term)}
           />
         ) : null}
 

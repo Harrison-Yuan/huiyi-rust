@@ -10,7 +10,7 @@ use huiyi_core::listen::{ChannelListener, ListenEngine, ListenEvent, SpeechSegme
 use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
 use huiyi_core::paths;
-use huiyi_core::session::SessionStore;
+use huiyi_core::session::{SessionStore, TranscriptLine};
 use huiyi_core::translate::{Kind, Translator};
 use huiyi_core::vad::VadOptions;
 use std::io::Write;
@@ -64,14 +64,15 @@ fn print_usage() {
   huiyi-cli vad <wav> [--official] [--no-download] [--json]
       用 Silero VAD 把 WAV 切成语音片段，只下载约 1.8 MB 的 VAD 模型
   huiyi-cli listen <wav> [--model <id>] [--language <code>] [--threads <n>]
-                      [--official] [--no-download]
+                      [--official] [--no-download] [--speaker-voices] [--glossary]
       模拟一场会议：VAD 断句 → SenseVoice 识别，打印逐字稿与实时草稿
   huiyi-cli meeting <wav> [--model <id>] [--language <code>] [--threads <n>]
                       [--official] [--no-download] [--translate]
                       [--target <code>] [--engine <id>] [--keep-audio]
+                      [--speaker-voices] [--glossary]
       把 WAV 当成一场会议跑完整流程，并写入 session.json
   huiyi-cli import <file> [--model <id>] [--language <code>] [--threads <n>]
-                      [--title <text>] [--no-audio]
+                      [--title <text>] [--no-audio] [--no-speaker-voices] [--no-glossary]
       导入音频/视频（mp3、mp4、m4a…），离线识别成一场会议记录
   huiyi-cli export <id> [--format md|txt|srt|srt-source|vtt] [--out <path>]
       导出会议记录；默认写到「下载」文件夹
@@ -101,6 +102,10 @@ struct Options {
     translate: bool,
     keep_audio: bool,
     no_audio: bool,
+    speaker_voices: bool,
+    glossary: bool,
+    no_speaker_voices: bool,
+    no_glossary: bool,
     format: String,
     out: Option<String>,
     title: Option<String>,
@@ -123,6 +128,10 @@ impl Default for Options {
             translate: false,
             keep_audio: false,
             no_audio: false,
+            speaker_voices: false,
+            glossary: false,
+            no_speaker_voices: false,
+            no_glossary: false,
             format: "md".into(),
             out: None,
             title: None,
@@ -167,6 +176,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--translate" => options.translate = true,
             "--keep-audio" => options.keep_audio = true,
             "--no-audio" => options.no_audio = true,
+            "--speaker-voices" | "--voices" => options.speaker_voices = true,
+            "--glossary" => options.glossary = true,
+            "--no-speaker-voices" => options.no_speaker_voices = true,
+            "--no-glossary" => options.no_glossary = true,
             "--format" => {
                 options.format = iter.next().ok_or("--format 需要一个值")?.to_string();
             }
@@ -341,7 +354,7 @@ fn cmd_listen(args: &[String]) -> Result<(), String> {
         return Err("WAV 里没有音频".into());
     }
     let language = options.language.trim();
-    let mut engine = ListenEngine::create(
+    let mut engine = ListenEngine::create_with(
         &store,
         options.model,
         options.threads,
@@ -350,6 +363,8 @@ fn cmd_listen(args: &[String]) -> Result<(), String> {
         } else {
             Some(language)
         },
+        options.speaker_voices,
+        options.glossary,
     )
     .map_err(|error| error.to_string())?;
 
@@ -406,7 +421,7 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         return Err("WAV 里没有音频".into());
     }
     let language = options.language.trim();
-    let listen = ListenEngine::create(
+    let listen = ListenEngine::create_with(
         &store,
         options.model,
         options.threads,
@@ -415,6 +430,8 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         } else {
             Some(language)
         },
+        options.speaker_voices,
+        options.glossary,
     )
     .map_err(|error| error.to_string())?;
     let sessions =
@@ -460,7 +477,12 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
                 MeetingEvent::Line(line) => {
                     if seen.insert(line.id.clone()) {
                         lines += 1;
-                        println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+                        println!(
+                            "[{:6.2}s] {} {}",
+                            line.t,
+                            speaker_label(&line),
+                            line.src
+                        );
                     }
                     if let Some(dst) = line.dst.as_deref() {
                         println!("         → {dst}");
@@ -476,7 +498,12 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         if let MeetingEvent::Line(line) = event {
             if seen.insert(line.id.clone()) {
                 lines += 1;
-                println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+                println!(
+                    "[{:6.2}s] {} {}",
+                    line.t,
+                    speaker_label(&line),
+                    line.src
+                );
             }
             if let Some(dst) = line.dst.as_deref() {
                 println!("         → {dst}");
@@ -519,6 +546,8 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
         },
         keep_audio: !options.no_audio,
         title: options.title.clone(),
+        speaker_voices: !options.no_speaker_voices,
+        glossary: !options.no_glossary,
     };
     let sessions =
         SessionStore::open(paths::paths().sessions()).map_err(|error| error.to_string())?;
@@ -692,6 +721,14 @@ fn cmd_vad(args: &[String]) -> Result<(), String> {
         elapsed
     );
     Ok(())
+}
+
+/// 打印用：`them#0` 表示电脑声音里分出来的第 0 个声音。
+fn speaker_label(line: &TranscriptLine) -> String {
+    match line.voice {
+        Some(voice) => format!("{}#{}", line.speaker, voice),
+        None => line.speaker.clone(),
+    }
 }
 
 /// 下载进度：同一行刷新百分比，结束后由调用方换行。

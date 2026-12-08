@@ -85,7 +85,13 @@ fn line_from_heard(heard: &HeardLine, dst_lang: &str) -> TranscriptLine {
         src: heard.text.clone(),
         src_lang: heard.lang.clone(),
         dst_lang: dst_lang.to_string(),
+        voice: heard.voice,
         end: Some(round2(heard.end)),
+        fixes: if heard.fixes.is_empty() {
+            None
+        } else {
+            Some(heard.fixes.clone())
+        },
         ..TranscriptLine::default()
     }
 }
@@ -486,11 +492,15 @@ mod tests {
             lang: "zh-CN".into(),
             start: 1.234,
             end: 2.345,
+            voice: Some(3),
+            fixes: Vec::new(),
         };
         let line = line_from_heard(&heard, "en");
         assert_eq!(line.speaker, "me");
         assert_eq!(line.t, 1.23);
         assert_eq!(line.end, Some(2.35));
+        assert_eq!(line.voice, Some(3));
+        assert_eq!(line.fixes, None);
         assert_eq!(line.src_lang, "zh-CN");
         assert_eq!(line.dst_lang, "en");
         assert_eq!(line.id.len(), 12);
