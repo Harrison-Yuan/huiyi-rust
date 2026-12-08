@@ -1,0 +1,310 @@
+use crate::error::Result;
+use crate::log;
+use crate::providers::{find_preset, ProviderPreset};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayMode {
+    Notes,
+    Subtitles,
+}
+
+impl Default for DisplayMode {
+    fn default() -> Self {
+        Self::Notes
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeakerDisplayMode {
+    Name,
+    NameWithNumber,
+    NumberOnly,
+}
+
+impl Default for SpeakerDisplayMode {
+    fn default() -> Self {
+        Self::Name
+    }
+}
+
+/// 同声传译的按住说话键。macOS 默认右 Option（⌥），其它平台可沿用右 Ctrl。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpeakKey {
+    RightCtrl,
+    RightAlt,
+    RightOption,
+}
+
+impl Default for SpeakKey {
+    fn default() -> Self {
+        Self::RightOption
+    }
+}
+
+/// 用户设置的一个 AI 服务。密钥不在这里，只进平台密钥存储。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiProvider {
+    pub id: String,
+    pub preset: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+impl Default for AiProvider {
+    fn default() -> Self {
+        let id = uuid::Uuid::new_v4().simple().to_string()[..10].to_string();
+        Self {
+            id,
+            preset: "custom".into(),
+            name: String::new(),
+            base_url: String::new(),
+            model: String::new(),
+        }
+    }
+}
+
+impl AiProvider {
+    pub fn info(&self) -> &'static ProviderPreset {
+        find_preset(&self.preset)
+    }
+
+    pub fn from_preset(preset: &'static ProviderPreset) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().simple().to_string()[..10].to_string(),
+            preset: preset.id.into(),
+            name: preset.name.into(),
+            base_url: preset.base_url.into(),
+            model: preset.models.first().copied().unwrap_or("").into(),
+        }
+    }
+
+    /// 允许用户填服务器地址，也允许直接填完整的 OpenAI 兼容地址。
+    pub fn normalized_base_url(&self) -> String {
+        self.info().normalize_base_url(&self.base_url)
+    }
+}
+
+fn empty_object() -> Value {
+    Value::Object(Map::new())
+}
+
+/// 所有设置，保存在 `settings.json`。未识别的字段会原样保留，方便和旧版互读。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    pub providers: Vec<AiProvider>,
+    pub active_provider_id: Option<String>,
+    pub target: String,
+    pub display: DisplayMode,
+    pub ui_language: String,
+    pub listen_mic: bool,
+    pub listen_mic_id: Option<String>,
+    pub hide_from_captures: bool,
+    pub translation_on: bool,
+    pub machine_translator: String,
+    pub speaker_voices: bool,
+    pub redo_speakers: bool,
+    pub speaker_display: SpeakerDisplayMode,
+    pub speaker_name_keywords: Option<Vec<String>>,
+    pub live_notes: bool,
+    pub glossary_on: bool,
+    pub glossary_ai_check: bool,
+    pub subtitle_font_size: f64,
+    pub overlay_opacity: f64,
+    pub default_template_id: String,
+    pub notes_language: String,
+    pub speak_enabled: bool,
+    pub speak_key: SpeakKey,
+    pub speak_target: String,
+    pub voices: HashMap<String, String>,
+    pub speak_monitor: bool,
+    pub speak_route_mic: bool,
+    pub speak_mic_id: Option<String>,
+    pub speak_saved_mic_id: Option<String>,
+    pub follow_meeting_apps: bool,
+    pub silence_end: String,
+    pub silence_minutes: i32,
+    pub launch_at_login: bool,
+    pub china_mirror: bool,
+    pub asr_model: String,
+    pub asr_language: String,
+    pub use_remote_asr: bool,
+    pub tray_click_starts: bool,
+    pub snapshot_vision_on: bool,
+    pub keep_audio: bool,
+    pub audio_retention_days: i32,
+    pub meeting_detect_prompt: bool,
+    pub android_floating_subtitles: bool,
+    pub onboarding_done: bool,
+
+    // 这些结构暂时按 JSON 原样保留；后续迁到强类型时再逐项替换。
+    pub voice_clone: Value,
+    pub remote_asr: Value,
+    pub sync: Value,
+
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            providers: Vec::new(),
+            active_provider_id: None,
+            target: "auto".into(),
+            display: DisplayMode::Notes,
+            ui_language: "auto".into(),
+            listen_mic: true,
+            listen_mic_id: None,
+            hide_from_captures: false,
+            translation_on: false,
+            machine_translator: "auto".into(),
+            speaker_voices: true,
+            redo_speakers: true,
+            speaker_display: SpeakerDisplayMode::Name,
+            speaker_name_keywords: None,
+            live_notes: true,
+            glossary_on: true,
+            glossary_ai_check: false,
+            subtitle_font_size: 26.0,
+            overlay_opacity: 1.0,
+            default_template_id: "general".into(),
+            notes_language: "auto".into(),
+            speak_enabled: false,
+            speak_key: SpeakKey::RightOption,
+            speak_target: "auto".into(),
+            voices: HashMap::new(),
+            speak_monitor: false,
+            speak_route_mic: true,
+            speak_mic_id: None,
+            speak_saved_mic_id: None,
+            follow_meeting_apps: true,
+            silence_end: "Prompt".into(),
+            silence_minutes: 10,
+            launch_at_login: false,
+            china_mirror: true,
+            asr_model: "sensevoice".into(),
+            asr_language: "auto".into(),
+            use_remote_asr: false,
+            tray_click_starts: false,
+            snapshot_vision_on: true,
+            keep_audio: false,
+            audio_retention_days: 30,
+            meeting_detect_prompt: true,
+            android_floating_subtitles: false,
+            onboarding_done: false,
+            voice_clone: empty_object(),
+            remote_asr: empty_object(),
+            sync: empty_object(),
+            extra: Map::new(),
+        }
+    }
+}
+
+impl AppSettings {
+    pub fn active_provider(&self) -> Option<&AiProvider> {
+        self.active_provider_id
+            .as_deref()
+            .and_then(|id| self.providers.iter().find(|provider| provider.id == id))
+            .or_else(|| self.providers.first())
+    }
+
+    pub fn load(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => match serde_json::from_str::<Self>(&text) {
+                Ok(settings) => settings,
+                Err(error) => {
+                    log::debug(format!("settings: 无法解析，使用默认值 ({error})"));
+                    Self::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => {
+                log::debug(format!("settings: 无法读取，使用默认值 ({})", error.kind()));
+                Self::default()
+            }
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let temp = path.with_extension("json.tmp");
+        let json = serde_json::to_string(self)?;
+        std::fs::write(&temp, json)?;
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    }
+
+    /// 给界面用：不含密钥，只告诉它哪个服务已经存了密钥。
+    pub fn provider_ids(&self) -> Vec<String> {
+        self.providers.iter().map(|provider| provider.id.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_the_product() {
+        let settings = AppSettings::default();
+        assert_eq!(settings.target, "auto");
+        assert!(settings.listen_mic);
+        assert_eq!(settings.default_template_id, "general");
+        assert_eq!(settings.speak_key, SpeakKey::RightOption);
+    }
+
+    #[test]
+    fn unknown_fields_survive_a_round_trip() {
+        let text = r#"{"target":"en","futureThing":{"enabled":true},"providers":[]}"#;
+        let settings: AppSettings = serde_json::from_str(text).unwrap();
+        assert_eq!(settings.target, "en");
+        assert!(settings.extra.contains_key("futureThing"));
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains("futureThing"));
+    }
+
+    #[test]
+    fn enums_use_pascal_case_names() {
+        let settings = AppSettings {
+            display: DisplayMode::Subtitles,
+            speaker_display: SpeakerDisplayMode::NumberOnly,
+            ..AppSettings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains("\"display\":\"Subtitles\""));
+        assert!(json.contains("\"speakerDisplay\":\"NumberOnly\""));
+    }
+
+    #[test]
+    fn provider_from_preset_uses_its_first_model() {
+        let preset = find_preset("deepseek");
+        let provider = AiProvider::from_preset(preset);
+        assert_eq!(provider.preset, "deepseek");
+        assert_eq!(provider.base_url, preset.base_url);
+        assert_eq!(provider.model, preset.models[0]);
+    }
+
+    #[test]
+    fn settings_round_trip_keeps_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let settings = AppSettings {
+            target: "ja".into(),
+            translation_on: true,
+            ..AppSettings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = AppSettings::load(&path);
+        assert_eq!(loaded.target, "ja");
+        assert!(loaded.translation_on);
+    }
+}

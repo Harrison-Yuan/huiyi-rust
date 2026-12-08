@@ -1,0 +1,354 @@
+import type { ReactNode } from "react";
+import type {
+  AiProvider,
+  AppInfo,
+  AppSettings,
+  ProviderPreset,
+} from "./types";
+
+interface Props {
+  settings: AppSettings;
+  presets: ProviderPreset[];
+  providerDraft: AiProvider | null;
+  keyInput: string;
+  hasKey: boolean;
+  models: string[];
+  busy: string | null;
+  message: string | null;
+  error: string | null;
+  info: AppInfo | null;
+  micOn: boolean;
+  micLevel: number;
+  micError: string | null;
+  systemAudioOn: boolean;
+  systemAudioLevel: number;
+  systemAudioError: string | null;
+  onChange: (patch: Partial<AppSettings>) => void;
+  onSelectProvider: (provider: AiProvider) => void;
+  onProviderChange: (patch: Partial<AiProvider>) => void;
+  onPresetChange: (presetId: string) => void;
+  onKeyInput: (value: string) => void;
+  onSaveKey: () => void;
+  onDeleteKey: () => void;
+  onCheck: () => void;
+  onFetchModels: () => void;
+  onSave: () => void;
+  onOpenDataDir: () => void;
+  onToggleMic: () => void;
+  onToggleSystemAudio: () => void;
+  onNewProvider: () => void;
+}
+
+export function SettingsView(props: Props) {
+  const { settings, providerDraft, presets } = props;
+  const preset = presets.find((item) => item.id === providerDraft?.preset);
+  const modelOptions = props.models.length > 0 ? props.models : (preset?.models ?? []);
+
+  return (
+    <div className="settings">
+      <header className="page-head">
+        <div>
+          <h1>设置</h1>
+          <p className="muted">设置保存在本机，密钥只写入 macOS Keychain。</p>
+        </div>
+        <div className="head-actions">
+          <button className="primary" onClick={props.onSave} disabled={!!props.busy}>
+            保存设置
+          </button>
+        </div>
+      </header>
+
+      {props.error && <div className="banner error">{props.error}</div>}
+      {props.message && <div className="banner ok">{props.message}</div>}
+
+      <div className="settings-grid">
+        <section className="card">
+          <h2>界面与收听</h2>
+
+          <Field label="界面语言">
+            <select
+              value={settings.uiLanguage}
+              onChange={(event) => props.onChange({ uiLanguage: event.target.value })}
+            >
+              <option value="auto">跟随系统</option>
+              <option value="zh-CN">简体中文</option>
+              <option value="zh-TW">繁體中文</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+              <option value="ko">한국어</option>
+            </select>
+          </Field>
+
+          <Field label="翻译成">
+            <select
+              value={settings.target}
+              onChange={(event) => props.onChange({ target: event.target.value })}
+            >
+              <option value="auto">跟随系统</option>
+              <option value="zh-CN">简体中文</option>
+              <option value="zh-TW">繁體中文</option>
+              <option value="en">English</option>
+              <option value="ja">日本語</option>
+              <option value="ko">한국어</option>
+              <option value="yue">粤语</option>
+            </select>
+          </Field>
+
+          <Toggle
+            label="翻译字幕"
+            hint="关闭时只记录原文，不向翻译服务发送内容。"
+            checked={settings.translationOn}
+            onChange={(value) => props.onChange({ translationOn: value })}
+          />
+
+          <Toggle
+            label="同时听麦克风"
+            hint="电脑声音和麦克风分开识别；会议室的讨论也会进入逐字稿。"
+            checked={settings.listenMic}
+            onChange={(value) => props.onChange({ listenMic: value })}
+          />
+
+          <Field label="识别模型">
+            <select
+              value={settings.asrModel}
+              onChange={(event) => props.onChange({ asrModel: event.target.value })}
+            >
+              <option value="sensevoice">SenseVoice（中/英/日/韩/粤，默认）</option>
+              <option value="whisper-base">Whisper Base（多语轻量）</option>
+              <option value="whisper-small">Whisper Small（多语高精度）</option>
+            </select>
+          </Field>
+
+          <Toggle
+            label="优先使用国内镜像下载模型"
+            hint="Hugging Face 下载失败时自动改用 hf-mirror。"
+            checked={settings.chinaMirror}
+            onChange={(value) => props.onChange({ chinaMirror: value })}
+          />
+
+          <Toggle
+            label="登录时启动"
+            hint="下一阶段接入 SMAppService 后生效。"
+            checked={settings.launchAtLogin}
+            onChange={(value) => props.onChange({ launchAtLogin: value })}
+          />
+        </section>
+
+        <section className="card ai-card">
+          <div className="card-head">
+            <h2>AI 服务</h2>
+            <span className={`pill ${props.hasKey ? "green" : ""}`}>
+              {props.hasKey ? "密钥已在 Keychain" : "还没有密钥"}
+            </span>
+          </div>
+
+          <div className="provider-row">
+            {settings.providers.map((provider) => (
+              <button
+                key={provider.id}
+                className={`provider-chip ${
+                  provider.id === providerDraft?.id ? "selected" : ""
+                }`}
+                onClick={() => props.onSelectProvider(provider)}
+              >
+                {provider.name || provider.preset}
+              </button>
+            ))}
+            <button className="provider-chip add" onClick={props.onNewProvider}>
+              + 新建服务
+            </button>
+          </div>
+
+          {providerDraft ? (
+            <>
+              <Field label="平台">
+                <select
+                  value={providerDraft.preset}
+                  onChange={(event) => props.onPresetChange(event.target.value)}
+                >
+                  {presets.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <Field label="名称">
+                <input
+                  value={providerDraft.name}
+                  onChange={(event) => props.onProviderChange({ name: event.target.value })}
+                  placeholder="显示在界面上的名字"
+                />
+              </Field>
+
+              <Field label="Base URL">
+                <input
+                  value={providerDraft.baseUrl}
+                  onChange={(event) =>
+                    props.onProviderChange({ baseUrl: event.target.value })
+                  }
+                  placeholder={preset?.baseUrl || "https://example.com/v1"}
+                  spellCheck={false}
+                />
+              </Field>
+
+              <Field label="模型">
+                <input
+                  value={providerDraft.model}
+                  onChange={(event) => props.onProviderChange({ model: event.target.value })}
+                  list="huiyi-models"
+                  placeholder={modelOptions[0] ?? "模型名"}
+                  spellCheck={false}
+                />
+                <datalist id="huiyi-models">
+                  {modelOptions.map((model) => (
+                    <option key={model} value={model} />
+                  ))}
+                </datalist>
+              </Field>
+
+              <Field label="API Key">
+                <input
+                  type="password"
+                  value={props.keyInput}
+                  onChange={(event) => props.onKeyInput(event.target.value)}
+                  placeholder={props.hasKey ? "已保存，输入新 key 可替换" : "粘贴 API Key"}
+                  spellCheck={false}
+                />
+              </Field>
+
+              {preset?.hint && <p className="hint">{preset.hint}</p>}
+              {preset?.keyUrl && (
+                <p className="hint mono">获取密钥：{preset.keyUrl}</p>
+              )}
+
+              <div className="button-row">
+                <button className="primary" onClick={props.onSaveKey} disabled={!!props.busy}>
+                  保存密钥
+                </button>
+                <button
+                  className="ghost"
+                  onClick={props.onDeleteKey}
+                  disabled={!!props.busy || !props.hasKey}
+                >
+                  删除密钥
+                </button>
+                <button className="ghost" onClick={props.onCheck} disabled={!!props.busy}>
+                  检查连接
+                </button>
+                <button className="ghost" onClick={props.onFetchModels} disabled={!!props.busy}>
+                  获取模型列表
+                </button>
+              </div>
+              {props.busy && <p className="hint">{props.busy}</p>}
+            </>
+          ) : (
+            <p className="muted">还没有设置 AI 服务。</p>
+          )}
+        </section>
+
+        <section className="card">
+          <h2>系统声音测试</h2>
+          <p className="muted">
+            用 ScreenCaptureKit 读取电脑正在播放的声音，只计算电平，不保存、不上传。第一次使用需要在系统设置里允许「屏幕与系统录音」。
+          </p>
+          <div className={`level-track ${props.systemAudioOn ? "on" : ""}`}>
+            <div
+              className="level-fill"
+              style={{ width: `${Math.round(props.systemAudioLevel * 100)}%` }}
+            />
+          </div>
+          <div className="button-row">
+            <button
+              className={props.systemAudioOn ? "ghost" : "primary"}
+              onClick={props.onToggleSystemAudio}
+            >
+              {props.systemAudioOn ? "停止监听" : "开始监听"}
+            </button>
+            <span className="muted">
+              {props.systemAudioOn ? "正在读取电脑声音" : "未开始"}
+            </span>
+          </div>
+          {props.systemAudioError && (
+            <p className="error-text">{props.systemAudioError}</p>
+          )}
+        </section>
+
+        <section className="card">
+          <h2>麦克风测试</h2>
+          <p className="muted">
+            只读取默认输入设备的电平，不保存、不上传。系统音频采集在下一阶段接入。
+          </p>
+          <div className={`level-track ${props.micOn ? "on" : ""}`}>
+            <div
+              className="level-fill"
+              style={{ width: `${Math.round(props.micLevel * 100)}%` }}
+            />
+          </div>
+          <div className="button-row">
+            <button className={props.micOn ? "ghost" : "primary"} onClick={props.onToggleMic}>
+              {props.micOn ? "停止监听" : "开始监听"}
+            </button>
+            <span className="muted">{props.micOn ? "正在读取麦克风" : "未开始"}</span>
+          </div>
+          {props.micError && <p className="error-text">{props.micError}</p>}
+        </section>
+
+        <section className="card">
+          <h2>状态</h2>
+          <dl className="info-list">
+            <dt>平台</dt>
+            <dd>{props.info?.platform ?? "—"}</dd>
+            <dt>内核版本</dt>
+            <dd>{props.info?.version ?? "—"}</dd>
+            <dt>数据目录</dt>
+            <dd className="mono">{props.info?.dataDir ?? "—"}</dd>
+            <dt>模型目录</dt>
+            <dd className="mono">{props.info?.modelsDir ?? "—"}</dd>
+            <dt>系统音频</dt>
+            <dd>{props.info?.systemAudio ?? "—"}</dd>
+          </dl>
+          <button className="ghost" onClick={props.onOpenDataDir}>
+            打开数据目录
+          </button>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function Toggle({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
+  return (
+    <label className="toggle-row">
+      <span>
+        <b>{label}</b>
+        {hint && <small>{hint}</small>}
+      </span>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+    </label>
+  );
+}

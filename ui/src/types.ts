@@ -1,0 +1,177 @@
+export type DisplayMode = "Notes" | "Subtitles";
+export type SpeakerDisplayMode = "Name" | "NameWithNumber" | "NumberOnly";
+export type SpeakKey = "RightCtrl" | "RightAlt" | "RightOption";
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: string;
+  dataDir: string;
+  modelsDir: string;
+  sessionsDir: string;
+  systemAudio: string;
+}
+
+export interface AiProvider {
+  id: string;
+  preset: string;
+  name: string;
+  baseUrl: string;
+  model: string;
+}
+
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  baseUrl: string;
+  models: string[];
+  keyUrl: string;
+  hint: string | null;
+  defaultApiPath: string | null;
+  keyOptional: boolean;
+}
+
+export interface AppSettings {
+  providers: AiProvider[];
+  activeProviderId: string | null;
+  target: string;
+  display: DisplayMode;
+  uiLanguage: string;
+  listenMic: boolean;
+  listenMicId: string | null;
+  hideFromCaptures: boolean;
+  translationOn: boolean;
+  machineTranslator: string;
+  speakerVoices: boolean;
+  redoSpeakers: boolean;
+  speakerDisplay: SpeakerDisplayMode;
+  speakerNameKeywords: string[] | null;
+  liveNotes: boolean;
+  glossaryOn: boolean;
+  glossaryAiCheck: boolean;
+  subtitleFontSize: number;
+  overlayOpacity: number;
+  defaultTemplateId: string;
+  notesLanguage: string;
+  speakEnabled: boolean;
+  speakKey: SpeakKey;
+  speakTarget: string;
+  voices: Record<string, string>;
+  speakMonitor: boolean;
+  speakRouteMic: boolean;
+  speakMicId: string | null;
+  speakSavedMicId: string | null;
+  followMeetingApps: boolean;
+  silenceEnd: string;
+  silenceMinutes: number;
+  launchAtLogin: boolean;
+  chinaMirror: boolean;
+  asrModel: string;
+  asrLanguage: string;
+  useRemoteAsr: boolean;
+  trayClickStarts: boolean;
+  snapshotVisionOn: boolean;
+  keepAudio: boolean;
+  audioRetentionDays: number;
+  meetingDetectPrompt: boolean;
+  androidFloatingSubtitles: boolean;
+  onboardingDone: boolean;
+  [key: string]: unknown;
+}
+
+export interface LineFix {
+  from: string;
+  to: string;
+}
+
+export interface TranscriptLine {
+  id: string;
+  t: number;
+  speaker: string;
+  src: string;
+  dst?: string | null;
+  srcLang: string;
+  dstLang: string;
+  voice?: number | null;
+  end?: number | null;
+  fixes?: LineFix[] | null;
+  starred?: boolean | null;
+}
+
+export interface NoteItem {
+  text: string;
+  owner?: string | null;
+  due?: string | null;
+  support: number;
+  t?: number | null;
+  done?: boolean | null;
+}
+
+export interface NoteTerm {
+  name: string;
+  note: string;
+  heard: string[];
+}
+
+export interface NoteTopic {
+  start: number;
+  title: string;
+  summary: string;
+  points: string[];
+  pointTimes?: (number | null)[] | null;
+}
+
+export interface NoteSection {
+  key: string;
+  title: string;
+  style: string;
+  items: NoteItem[];
+}
+
+export interface MeetingNotes {
+  title?: string | null;
+  summary: string;
+  topics: NoteTopic[];
+  conclusions: NoteItem[];
+  todos: NoteItem[];
+  terms: NoteTerm[];
+  sections?: NoteSection[] | null;
+  templateId?: string | null;
+  covered: number;
+  updatedAt?: string | null;
+  final: boolean;
+}
+
+export interface Session {
+  id: string;
+  title: string;
+  startedAt: string;
+  endedAt?: string | null;
+  lines: TranscriptLine[];
+  hasAudio: boolean;
+  notes?: MeetingNotes | null;
+  renamed?: boolean | null;
+  templateId?: string | null;
+  voiceNames?: Record<string, string> | null;
+  voiceGuesses?: Record<string, { name: string; evidence: string }> | null;
+  speakerDisplay?: SpeakerDisplayMode | null;
+  userNotes?: string | null;
+  snapshots?: unknown[] | null;
+}
+
+export interface SessionSummary {
+  id: string;
+  title: string;
+  displayTitle: string;
+  startedAt: string;
+  endedAt?: string | null;
+  lineCount: number;
+  hasNotes: boolean;
+  hasAudio: boolean;
+  durationSeconds: number;
+}
+
+export interface MicPayload {
+  level: number | null;
+  error: string | null;
+}
