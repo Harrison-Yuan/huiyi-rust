@@ -10,8 +10,10 @@ use huiyi_core::listen::{ChannelListener, ListenEngine, ListenEvent, SpeechSegme
 use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
 use huiyi_core::paths;
+use huiyi_core::record::WavWriter;
 use huiyi_core::session::{SessionStore, TranscriptLine};
 use huiyi_core::translate::{Kind, Translator};
+use huiyi_core::tts;
 use huiyi_core::vad::VadOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -42,6 +44,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "translate" => cmd_translate(&args[1..]),
         "import" => cmd_import(&args[1..]),
         "export" => cmd_export(&args[1..]),
+        "say" | "tts" => cmd_say(&args[1..]),
+        "voices" => cmd_voices(),
         "vad" | "segments" => cmd_vad(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -78,6 +82,10 @@ fn print_usage() {
       导出会议记录；默认写到「下载」文件夹
   huiyi-cli translate <text> [--source <code>] [--target <code>] [--engine <id>]
       用免费机器翻译翻译一段文字；engine 为 auto 或 transmart/volcengine/google/yandex/bing
+  huiyi-cli say <text> [--voice <name>] [--out <path>]
+      用系统 TTS 合成一段语音；--out 写成 WAV，否则只报告时长
+  huiyi-cli voices
+      列出系统可用的朗读声音
 
 模型 id：sensevoice（默认）、whisper-base、whisper-small
 语言：auto（默认）或 zh、en、ja、ko、yue 等
@@ -109,6 +117,7 @@ struct Options {
     format: String,
     out: Option<String>,
     title: Option<String>,
+    voice: Option<String>,
     positional: Vec<String>,
 }
 
@@ -135,6 +144,7 @@ impl Default for Options {
             format: "md".into(),
             out: None,
             title: None,
+            voice: None,
             positional: Vec::new(),
         }
     }
@@ -188,6 +198,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             }
             "--title" => {
                 options.title = Some(iter.next().ok_or("--title 需要一个值")?.to_string());
+            }
+            "--voice" => {
+                options.voice = Some(iter.next().ok_or("--voice 需要一个值")?.to_string());
             }
             other if other.starts_with('-') => return Err(format!("不认识的参数：{other}")),
             other => options.positional.push(other.to_string()),
@@ -641,6 +654,55 @@ fn cmd_translate(args: &[String]) -> Result<(), String> {
         }
         None => Err("所有翻译源都没有返回（可能被限流或网络不通）".into()),
     }
+}
+
+fn cmd_say(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let text = options.positional.join(" ");
+    if text.trim().is_empty() {
+        return Err("需要给出要朗读的文字".into());
+    }
+    let voice = match options.voice.clone() {
+        Some(name) => Some(name),
+        None => {
+            let lang = options.language.trim();
+            if lang.is_empty() || lang == "auto" {
+                None
+            } else {
+                tts::pick_voice(&tts::voices(), lang).map(|found| found.name.clone())
+            }
+        }
+    };
+    let (samples, rate) = tts::synth_to_pcm(&text, voice.as_deref())?;
+    let seconds = samples.len() as f64 / rate as f64;
+    match options.out.as_deref() {
+        Some(path) => {
+            let path = Path::new(path);
+            let mut writer = WavWriter::create(path).map_err(|error| error.to_string())?;
+            writer.write(&samples).map_err(|error| error.to_string())?;
+            writer.finish().map_err(|error| error.to_string())?;
+            println!("已合成 {seconds:.2} 秒，写到 {}", path.display());
+        }
+        None => {
+            println!(
+                "已合成 {seconds:.2} 秒，{} 个采样（{rate} Hz）",
+                samples.len()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_voices() -> Result<(), String> {
+    let voices = tts::voices();
+    if voices.is_empty() {
+        println!("没有读到系统朗读声音（可能不支持 say）。");
+        return Ok(());
+    }
+    for voice in voices {
+        println!("{:<24} {}", voice.lang, voice.name);
+    }
+    Ok(())
 }
 
 fn cmd_vad(args: &[String]) -> Result<(), String> {

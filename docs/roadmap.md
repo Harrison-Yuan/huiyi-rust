@@ -394,16 +394,16 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
-## M7 同声传译与语音（P1）
+## M7 同声传译与语音（P1，进行中）
 
-- [ ] TTS
-  - [ ] macOS `AVSpeechSynthesizer` → PCM
-  - [ ] 按语言选声音
-  - [ ] 输出到指定设备
+- [x] TTS（`huiyi-core::tts`）
+  - [x] 文本 → 16 kHz 单声道 PCM（`say` 合成 + `afconvert` 转码）
+  - [x] 按语言选声音（`pick_voice`，`zh-CN` ↔ `zh_CN` 精确匹配后按前缀回退）
+  - [ ] 输出到指定设备（虚拟麦克风）
 - [ ] 同声传译
   - [ ] 按住右 Option 说话
-  - [ ] 识别 → 翻译 → TTS
-  - [ ] 不朗读未翻译文本
+  - [ ] 识别 → 翻译 → TTS 全链路
+  - [x] 不朗读未翻译文本（`interpret::spoken_text` / `speak_translation`：无译文、空译文、原文不读）
   - [ ] 监听播放防自回声
 - [ ] 虚拟麦克风
   - [ ] BlackHole 2ch 检测
@@ -417,9 +417,15 @@ UI 参考（只参考交互与信息结构）：
 
 验收：
 
-- 按住右 Option 说中文，会议软件里能听到目标语言。
-- 翻译失败时不会把原文说进会议。
-- 关闭同传后默认麦克风恢复。
+- [ ] 按住右 Option 说中文，会议软件里能听到目标语言。
+- [x] 翻译失败时不会把原文说进会议（只朗读成功译文）。
+- [ ] 关闭同传后默认麦克风恢复。
+
+验证记录（2026-12-08）：
+
+- `huiyi-cli voices` 能列出系统朗读声音；`huiyi-cli say "…" --lang zh-CN --out x.wav` 合成约 3 秒、95 KB 的 16 kHz WAV。
+- 94 个 core 单测通过（M7 新增：按语言选声音、只朗读译文/空译文与原文不读）。
+- `cargo check --workspace` 通过。
 
 参考：`SpeakEngine.cs`、`MicRouting.cs`、`VoiceClone.cs`、`VoiceLibrary.cs`。
 

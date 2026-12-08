@@ -1072,6 +1072,34 @@ fn export_todos(state: State<'_, AppState>) -> Result<ExportResult, String> {
 }
 
 #[tauri::command]
+fn list_voices() -> Vec<huiyi_core::tts::Voice> {
+    huiyi_core::tts::voices()
+}
+
+/// 合成一段文字并播放（试听用）；把 PCM 灌进虚拟麦克风留到后续。
+#[tauri::command(async)]
+fn speak_text(
+    text: String,
+    voice: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PlaybackStatus, String> {
+    let (samples, rate) = huiyi_core::tts::synth_to_pcm(&text, voice.as_deref())?;
+    let mut guard = state
+        .player
+        .lock()
+        .map_err(|_| "播放器被占用".to_string())?;
+    if guard.is_none() {
+        *guard = Some(Player::open()?);
+    }
+    let player = guard.as_ref().expect("播放器刚打开");
+    player.play(samples, rate, 0.0)?;
+    Ok(PlaybackStatus {
+        playing: true,
+        position_seconds: 0.0,
+    })
+}
+
+#[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     let path = &state.paths.roaming;
     #[cfg(target_os = "macos")]
@@ -1319,6 +1347,8 @@ pub fn run() {
             list_todos,
             set_todo_done,
             export_todos,
+            list_voices,
+            speak_text,
             open_data_dir,
             create_demo_session,
         ])

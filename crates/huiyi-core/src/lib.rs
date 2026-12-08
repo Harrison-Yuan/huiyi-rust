@@ -8,6 +8,7 @@ pub mod error;
 pub mod export;
 pub mod glossary;
 pub mod import;
+pub mod interpret;
 pub mod keys;
 pub mod listen;
 pub mod log;
@@ -23,6 +24,7 @@ pub mod speakers;
 pub mod templates;
 pub mod todos;
 pub mod translate;
+pub mod tts;
 pub mod vad;
 
 pub const APP_NAME: &str = "会译";
