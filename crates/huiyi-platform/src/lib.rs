@@ -1,4 +1,4 @@
-//! 平台服务。当前实现 macOS Keychain 与麦克风电平；系统音频采集在下一阶段接入 ScreenCaptureKit。
+//! 平台服务：macOS Keychain、麦克风与系统声音采集；两路都输出 16 kHz 单声道帧。
 
 pub mod keychain;
 pub mod mic;

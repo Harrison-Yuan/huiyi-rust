@@ -3,7 +3,10 @@
 //! 用法见 `huiyi-cli --help`。
 
 use huiyi_core::asr::{read_wave_16k, Recognizer, SAMPLE_RATE};
+use huiyi_core::audio::AudioSource;
+use huiyi_core::listen::{ChannelListener, SpeechSegment};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
+use huiyi_core::vad::VadOptions;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -28,6 +31,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match command.as_str() {
         "models" => cmd_models(&args[1..]),
         "transcribe" | "asr" => cmd_transcribe(&args[1..]),
+        "vad" | "segments" => cmd_vad(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
@@ -46,6 +50,8 @@ fn print_usage() {
   huiyi-cli transcribe <wav> [--model <id>] [--language <code>] [--threads <n>]
                       [--official] [--no-download] [--json]
       对 16 kHz 单声道 WAV 做离线识别
+  huiyi-cli vad <wav> [--official] [--no-download] [--json]
+      用 Silero VAD 把 WAV 切成语音片段，只下载约 1.8 MB 的 VAD 模型
 
 模型 id：sensevoice（默认）、whisper-base、whisper-small
 语言：auto（默认）或 zh、en、ja、ko、yue 等
@@ -241,6 +247,86 @@ fn cmd_transcribe(args: &[String]) -> Result<(), String> {
         audio_seconds,
         elapsed,
         rtf
+    );
+    Ok(())
+}
+
+fn cmd_vad(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let wav = options
+        .positional
+        .first()
+        .ok_or("需要给出一个 WAV 文件路径")?;
+    let path = Path::new(wav);
+    if !path.is_file() {
+        return Err(format!("找不到文件：{wav}"));
+    }
+
+    let store = ModelStore::from_paths();
+    if !store.is_vad_ready() {
+        if options.no_download {
+            return Err("VAD 模型尚未下载；去掉 --no-download 或先运行 huiyi-cli models".into());
+        }
+        eprintln!("正在下载 VAD 模型……");
+        store
+            .ensure_vad(!options.official, &mut progress_printer())
+            .map_err(|error| error.to_string())?;
+        eprintln!();
+    }
+
+    let samples = read_wave_16k(path).map_err(|error| error.to_string())?;
+    if samples.is_empty() {
+        return Err("WAV 里没有音频".into());
+    }
+    let audio_seconds = samples.len() as f64 / SAMPLE_RATE as f64;
+
+    let started = Instant::now();
+    let mut listener = ChannelListener::create(&store, AudioSource::System, VadOptions::default())
+        .map_err(|error| error.to_string())?;
+    let mut segments: Vec<SpeechSegment> = Vec::new();
+    // 按 100 ms 一块送入，模拟实时收集。
+    for chunk in samples.chunks(SAMPLE_RATE as usize / 10) {
+        segments.extend(listener.push(chunk));
+    }
+    segments.extend(listener.flush());
+    segments.retain(|segment| !segment.samples.is_empty());
+    let elapsed = started.elapsed().as_secs_f64();
+
+    if options.json {
+        let payload = serde_json::json!({
+            "audio_seconds": audio_seconds,
+            "elapsed_seconds": elapsed,
+            "segments": segments.iter().map(|segment| serde_json::json!({
+                "start": segment.start,
+                "end": segment.end,
+                "seconds": segment.seconds(),
+                "samples": segment.samples.len(),
+            })).collect::<Vec<_>>(),
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&payload).unwrap_or_default()
+        );
+        return Ok(());
+    }
+
+    for (index, segment) in segments.iter().enumerate() {
+        println!(
+            "{:>2}. {:6.2}s → {:6.2}s  {:5.2} 秒  {} 样本",
+            index + 1,
+            segment.start,
+            segment.end,
+            segment.seconds(),
+            segment.samples.len()
+        );
+    }
+    let speech_seconds: f64 = segments.iter().map(SpeechSegment::seconds).sum();
+    println!(
+        "共 {} 段语音，语音 {:.1} 秒 / 音频 {:.1} 秒，用时 {:.2} 秒",
+        segments.len(),
+        speech_seconds,
+        audio_seconds,
+        elapsed
     );
     Ok(())
 }

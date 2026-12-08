@@ -15,18 +15,20 @@
   - `SessionStore` 读取、排序、保存、摘要
   - AI 平台预设、请求体构造（无 `max_tokens`、按平台关闭 thinking）
   - AI 连通性检查、模型列表
-  - 16 kHz 线性重采样、电平计算
+  - `audio`：`AudioFrame` / `AudioSource`、多相 FIR 重采样（跨块一致）、电平
+  - `listen`：双通道 `ListenEngine`，Silero VAD 切句并输出带起止时间的片段
   - `models`：SenseVoice / Whisper Base / Whisper Small / Silero VAD / CAM++ 文件清单，
     SHA-256 与大小校验、国内镜像优先、`.ok` 标记、断点重下
   - `asr`：sherpa-onnx `OfflineRecognizer`，SenseVoice 与 Whisper、WAV 读取、任意采样率转 16 kHz
   - `vad`：Silero VAD 包装（断句参数、片段队列）
 - `huiyi-platform`
   - macOS Keychain 密钥存储
-  - 麦克风电平采集
-  - ScreenCaptureKit 系统声音采集、48 kHz → 16 kHz、电平输出
+  - 麦克风采集：多声道平均、16 kHz 帧 + 电平
+  - ScreenCaptureKit 系统声音采集：16 kHz 帧 + 电平
 - `huiyi-cli`
   - `models`：下载并校验模型，`--check` 只检查
   - `transcribe <wav>`：离线识别，支持 `--model`、`--language`、`--threads`、`--json`
+  - `vad <wav>`：用 Silero VAD 切出语音片段，支持 `--json`
 - Tauri 命令
   - `app_info`、`load_settings`、`save_settings`
   - `list_sessions`、`refresh_sessions`、`get_session`、`create_demo_session`
@@ -150,37 +152,45 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
-## M2 实时音频与 VAD（P0）
+## M2 实时音频与 VAD（P0，进行中）
 
 目标：麦克风和系统声音都产出统一的 16 kHz 单声道帧；静音自动切句。
 
-- [ ] 统一音频事件
-  - [ ] `AudioFrame { source: Mic | System, samples: Vec<f32>, level: f32, t: f64 }`
+- [x] 统一音频事件
+  - [x] `AudioFrame { source: Mic | System, samples: Vec<f32>, level: f32, t: f64 }`
   - [ ] `AudioSource` trait：`start/stop`、回调、错误
   - [ ] `SwitchableSource`、`SteadySource` 等价物
-- [ ] 麦克风
-  - [ ] `MicMonitor` 输出 16 kHz 样本
-  - [ ] 设备变化、权限拒绝、无设备
-- [ ] 系统声音
-  - [ ] `SystemAudioEvent::Samples` 接入管线
-  - [ ] 48 kHz / 44.1 kHz 自适应
-  - [ ] 排除自身进程声音
-- [ ] 重采样
-  - [ ] 用多相 FIR 替换线性重采样
-  - [ ] 连续跨块、无边界爆音
-  - [ ] 单元测试：长度、连续性、静音
-- [ ] VAD
-  - [ ] Silero VAD 实时输入
-  - [ ] 句子开始/结束事件
-  - [ ] 最长 12 秒强制切句
-  - [ ] 双通道独立 VAD
+- [x] 麦克风
+  - [x] `MicMonitor` 输出 16 kHz 样本（多声道平均成单声道）
+  - [x] 权限拒绝、无设备以错误事件返回
+  - [ ] 设备变化（耳机插拔）后自动重新打开
+- [x] 系统声音
+  - [x] `SystemAudioEvent::Frame` 带 16 kHz 样本接入管线
+  - [x] 48 kHz / 44.1 kHz 自适应（任意采样率走多相 FIR）
+  - [x] 排除自身进程声音
+- [x] 重采样
+  - [x] 用多相 FIR 替换线性重采样
+  - [x] 连续跨块、无边界爆音（按绝对样本位置计算）
+  - [x] 单元测试：长度、分块一致性、直流增益、静音、reset
+- [x] VAD
+  - [x] Silero VAD 实时输入
+  - [x] 句子开始/结束事件（`SpeechSegment.start/end`）
+  - [x] 最长 12 秒强制切句
+  - [x] 双通道独立 VAD（`ListenEngine`）
+- [x] Tauri：两路帧都送进 `ListenEngine`，切好的片段以 `speech-segment` 事件发出
+- [x] CLI：`huiyi-cli vad <wav>` 用 100 ms 分块模拟实时断句
 
 验收：
 
-- 播放一段视频，系统声音通道能连续输出 16 kHz 帧。
-- 对着麦克风说话，麦克风通道能切出句子。
-- 电脑静音时不会不断产生空句子。
-- 设备切换（耳机插拔）后能重新打开。
+- [ ] 播放一段视频，系统声音通道能连续输出 16 kHz 帧（需人工在图形界面验证）。
+- [ ] 对着麦克风说话，麦克风通道能切出句子（需人工验证）。
+- [x] 电脑静音时不会不断产生空句子（静音 WAV → 0 段）。
+- [ ] 设备切换（耳机插拔）后能重新打开。
+
+验证记录（2026-12-08）：
+
+- 中文 TTS 7.9 秒 → 1 段 7.11 秒；英文 6.6 秒 → 1 段 6.34 秒；静音 → 0 段。
+- 44.1 kHz 与 48 kHz 降采样长度、直流增益、分块一致性均有单元测试；35 个单测通过。
 
 参考：`Capture.cs`、`ListenEngine.cs`。
 

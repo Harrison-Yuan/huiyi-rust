@@ -3,7 +3,7 @@
 //! 识别只接受 16 kHz 单声道 f32；调用方负责把系统声音或麦克风重采样到该格式。
 //! 参考实现：`huiyi/src/HuiYi.Core/Speech/Recognizer.cs`。
 
-use crate::audio::LinearResampler;
+use crate::audio::Resampler;
 use crate::error::{CoreError, Result};
 use crate::models::{AsrModel, ModelStore};
 use sherpa_onnx::{
@@ -171,7 +171,7 @@ pub fn to_16k(samples: Vec<f32>, sample_rate: u32) -> Vec<f32> {
     if sample_rate == 0 || sample_rate == SAMPLE_RATE {
         return samples;
     }
-    LinearResampler::new(sample_rate, SAMPLE_RATE).process(&samples)
+    Resampler::new(sample_rate, SAMPLE_RATE).process(&samples)
 }
 
 /// 数字静音（被静音的麦克风、补零的空隙）或过短片段直接跳过：解码器会在上面除零。

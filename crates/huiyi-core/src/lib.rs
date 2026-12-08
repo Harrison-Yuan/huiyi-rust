@@ -5,6 +5,7 @@ pub mod asr;
 pub mod audio;
 pub mod error;
 pub mod keys;
+pub mod listen;
 pub mod log;
 pub mod models;
 pub mod paths;

@@ -1,6 +1,9 @@
 use chrono::{Duration, Utc};
 use huiyi_core::ai;
+use huiyi_core::audio::AudioFrame;
 use huiyi_core::keys::KeyStore;
+use huiyi_core::listen::{ListenEngine, SpeechSegment};
+use huiyi_core::models::ModelStore;
 use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
 use huiyi_core::session::{
@@ -22,6 +25,8 @@ pub struct AppState {
     pub keys: Arc<dyn KeyStore>,
     pub mic: Mutex<Option<MicMonitor>>,
     pub system_audio: Mutex<Option<SystemAudioMonitor>>,
+    /// 双通道 VAD；模型未下载时为 None，只保留电平功能。
+    pub speech: Arc<Mutex<Option<ListenEngine>>>,
 }
 
 impl AppState {
@@ -40,6 +45,13 @@ impl AppState {
             }
         };
         huiyi_core::log::debug("app: 启动 huiyi-rust");
+        let speech = match ListenEngine::create(&ModelStore::from_paths()) {
+            Ok(engine) => Some(engine),
+            Err(error) => {
+                huiyi_core::log::debug(format!("vad: 模型未就绪，断句暂不可用 ({error})"));
+                None
+            }
+        };
         Self {
             paths,
             settings: Mutex::new(settings),
@@ -47,6 +59,7 @@ impl AppState {
             keys: Arc::new(KeychainStore::new()),
             mic: Mutex::new(None),
             system_audio: Mutex::new(None),
+            speech: Arc::new(Mutex::new(speech)),
         }
     }
 }
@@ -75,6 +88,40 @@ struct MicPayload {
 struct SystemAudioPayload {
     level: Option<f32>,
     error: Option<String>,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpeechSegmentPayload {
+    source: String,
+    start: f64,
+    end: f64,
+    seconds: f64,
+}
+
+/// 把一帧送进 VAD，并把切好的片段发给界面（识别在下一阶段接上）。
+fn consume_frame(app: &AppHandle, speech: &Arc<Mutex<Option<ListenEngine>>>, frame: &AudioFrame) {
+    let Ok(mut guard) = speech.lock() else {
+        return;
+    };
+    let Some(engine) = guard.as_mut() else {
+        return;
+    };
+    for segment in engine.push(frame) {
+        emit_segment(app, segment);
+    }
+}
+
+fn emit_segment(app: &AppHandle, segment: SpeechSegment) {
+    let _ = app.emit(
+        "speech-segment",
+        SpeechSegmentPayload {
+            source: segment.source.id().into(),
+            start: segment.start,
+            end: segment.end,
+            seconds: segment.seconds(),
+        },
+    );
 }
 
 #[tauri::command]
@@ -190,12 +237,16 @@ fn start_mic_monitor(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
         return Ok(());
     }
     let handle = app.clone();
+    let speech = Arc::clone(&state.speech);
     let monitor = MicMonitor::start(move |event| {
         let payload = match event {
-            MicEvent::Level(level) => MicPayload {
-                level: Some(level),
-                error: None,
-            },
+            MicEvent::Frame(frame) => {
+                consume_frame(&handle, &speech, &frame);
+                MicPayload {
+                    level: Some(frame.level),
+                    error: None,
+                }
+            }
             MicEvent::Error(error) => MicPayload {
                 level: None,
                 error: Some(error),
@@ -230,18 +281,20 @@ fn start_system_audio_monitor(app: AppHandle, state: State<'_, AppState>) -> Res
         return Ok(());
     }
     let handle = app.clone();
+    let speech = Arc::clone(&state.speech);
     let started = SystemAudioMonitor::start(move |event| {
         let payload = match event {
-            SystemAudioEvent::Level(level) => SystemAudioPayload {
-                level: Some(level),
-                error: None,
-            },
+            SystemAudioEvent::Frame(frame) => {
+                consume_frame(&handle, &speech, &frame);
+                SystemAudioPayload {
+                    level: Some(frame.level),
+                    error: None,
+                }
+            }
             SystemAudioEvent::Error(error) => SystemAudioPayload {
                 level: None,
                 error: Some(error),
             },
-            // 识别引擎接入后在这里消费 16 kHz 样本。
-            SystemAudioEvent::Samples(_) => return,
         };
         let _ = handle.emit("system-audio-event", payload);
     })?;
@@ -427,8 +480,8 @@ fn probe_system_audio() {
     let (sender, receiver) = mpsc::channel();
     println!("正在申请系统声音权限并监听 3 秒…");
     match SystemAudioMonitor::start(move |event| {
-        if let SystemAudioEvent::Level(level) = event {
-            let _ = sender.send(level);
+        if let SystemAudioEvent::Frame(frame) = event {
+            let _ = sender.send(frame.level);
         }
     }) {
         Ok(mut monitor) => {

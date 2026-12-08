@@ -302,6 +302,24 @@ impl ModelStore {
             .unwrap_or(false)
     }
 
+    /// 只补齐 Silero VAD（约 1.8 MB），用于先验证断句而不下载整套识别模型。
+    pub fn ensure_vad(
+        &self,
+        prefer_china_mirror: bool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<()> {
+        let file = SHARED_FILES
+            .iter()
+            .find(|file| file.relative_path == "silero_vad.onnx")
+            .ok_or_else(|| CoreError::Message("VAD 文件清单缺失".into()))?;
+        let total = file.size();
+        if self.file_ready(file) {
+            progress(total, total);
+            return Ok(());
+        }
+        self.download_file(file, prefer_china_mirror, 0, total, progress)
+    }
+
     /// 已经校验完成的大小，用于进度条与「已下载多少」。
     pub fn verified_bytes_for(&self, model: AsrModel) -> u64 {
         files_for(model)

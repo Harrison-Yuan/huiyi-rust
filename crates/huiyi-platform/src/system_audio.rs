@@ -1,4 +1,5 @@
-use huiyi_core::audio::{level, LinearResampler};
+use huiyi_core::asr::SAMPLE_RATE;
+use huiyi_core::audio::{AudioFrame, AudioSource, Resampler};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -9,9 +10,8 @@ type Callback = Arc<Mutex<Box<dyn FnMut(SystemAudioEvent) + Send>>>;
 
 #[derive(Debug, Clone)]
 pub enum SystemAudioEvent {
-    Level(f32),
-    /// 16 kHz 单声道，后续直接喂给识别引擎。
-    Samples(Vec<f32>),
+    /// 16 kHz 单声道样本、电平与起点时间。
+    Frame(AudioFrame),
     Error(String),
 }
 
@@ -71,8 +71,10 @@ mod macos {
     use screencapturekit::AudioBuffer;
 
     struct CaptureState {
-        resampler: LinearResampler,
+        resampler: Resampler,
         callback: Callback,
+        /// 已输出的 16 kHz 样本数，用来算帧的起点时间。
+        consumed: u64,
     }
 
     pub fn run(
@@ -101,8 +103,9 @@ mod macos {
             SCStream::new(&filter, &config).map_err(|error| format!("无法创建系统声音流：{error}"))?;
 
         let state = Arc::new(Mutex::new(CaptureState {
-            resampler: LinearResampler::new(48_000, 16_000),
+            resampler: Resampler::new(48_000, SAMPLE_RATE),
             callback,
+            consumed: 0,
         }));
         let handler_state = Arc::clone(&state);
         stream
@@ -122,9 +125,11 @@ mod macos {
                     if samples.is_empty() {
                         return;
                     }
+                    let t = state.consumed as f64 / SAMPLE_RATE as f64;
+                    state.consumed += samples.len() as u64;
+                    let frame = AudioFrame::new(AudioSource::System, samples, t);
                     let mut callback = state.callback.lock().unwrap_or_else(|error| error.into_inner());
-                    (*callback)(SystemAudioEvent::Level(level(&samples)));
-                    (*callback)(SystemAudioEvent::Samples(samples));
+                    (*callback)(SystemAudioEvent::Frame(frame));
                 },
                 SCStreamOutputType::Audio,
             )

@@ -1,5 +1,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use huiyi_core::asr::SAMPLE_RATE;
+use huiyi_core::audio::{AudioFrame, AudioSource, Resampler};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -8,14 +10,14 @@ use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub enum MicEvent {
-    /// 0–1 的瞬时电平，界面用来画电平条。
-    Level(f32),
+    /// 16 kHz 单声道样本、电平与起点时间。
+    Frame(AudioFrame),
     Error(String),
 }
 
 type Handler = Arc<Mutex<dyn FnMut(MicEvent) + Send>>;
 
-/// 默认输入设备的电平监听。音频线程自己持有 cpal stream，不跨线程移动。
+/// 默认输入设备的监听：输出 16 kHz 单声道帧。
 pub struct MicMonitor {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -64,7 +66,11 @@ impl Drop for MicMonitor {
     }
 }
 
-fn run(stop: Arc<AtomicBool>, handler: Handler, ready: mpsc::SyncSender<Result<(), String>>) -> Result<(), String> {
+fn run(
+    stop: Arc<AtomicBool>,
+    handler: Handler,
+    ready: mpsc::SyncSender<Result<(), String>>,
+) -> Result<(), String> {
     let host = cpal::default_host();
     let device = host
         .default_input_device()
@@ -101,6 +107,9 @@ where
     T: SizedSample + Send + 'static,
     f32: FromSample<T>,
 {
+    let channels = (config.channels as usize).max(1);
+    let mut resampler = Resampler::new(config.sample_rate.0, SAMPLE_RATE);
+    let mut consumed: u64 = 0;
     let data_handler = Arc::clone(&handler);
     let error_handler = Arc::clone(&handler);
     device
@@ -110,16 +119,23 @@ where
                 if data.is_empty() {
                     return;
                 }
-                let mut sum = 0.0f32;
-                for &sample in data {
-                    let value = f32::from_sample(sample);
-                    sum += value * value;
+                // 多声道先平均成单声道，再统一降到 16 kHz。
+                let mono: Vec<f32> = data
+                    .chunks(channels)
+                    .map(|frame| {
+                        let sum: f32 = frame.iter().map(|&sample| f32::from_sample(sample)).sum();
+                        sum / frame.len() as f32
+                    })
+                    .collect();
+                let samples = resampler.process(&mono);
+                if samples.is_empty() {
+                    return;
                 }
-                let rms = (sum / data.len() as f32).sqrt();
-                // 语音的 RMS 通常很小，乘 8 让界面上的电平条更容易看懂。
-                let level = (rms * 8.0).clamp(0.0, 1.0);
+                let t = consumed as f64 / SAMPLE_RATE as f64;
+                consumed += samples.len() as u64;
+                let frame = AudioFrame::new(AudioSource::Mic, samples, t);
                 if let Ok(mut handler) = data_handler.lock() {
-                    handler(MicEvent::Level(level));
+                    handler(MicEvent::Frame(frame));
                 }
             },
             move |error| {

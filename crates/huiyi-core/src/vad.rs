@@ -88,20 +88,21 @@ impl Vad {
         self.inner.is_empty()
     }
 
-    /// 取出队首片段；调用前需要先 `front` 再 `pop`，这里一并处理。
-    pub fn pop_ready(&self) -> Option<Vec<f32>> {
+    /// 取出队首片段及其在输入流里的起点（样本数）；调用前需要先 `front` 再 `pop`，这里一并处理。
+    pub fn pop_ready(&self) -> Option<(i64, Vec<f32>)> {
         let segment = self.inner.front()?;
+        let start = segment.start();
         let samples = segment.samples().to_vec();
         drop(segment);
         self.inner.pop();
-        Some(samples)
+        Some((start, samples))
     }
 
     /// 取出当前所有已切好的片段。
-    pub fn take_ready(&self) -> Vec<Vec<f32>> {
+    pub fn take_ready(&self) -> Vec<(i64, Vec<f32>)> {
         let mut segments = Vec::new();
-        while let Some(samples) = self.pop_ready() {
-            segments.push(samples);
+        while let Some(segment) = self.pop_ready() {
+            segments.push(segment);
         }
         segments
     }
