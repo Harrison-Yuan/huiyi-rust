@@ -2,8 +2,9 @@ use chrono::{Duration, Utc};
 use huiyi_core::ai;
 use huiyi_core::audio::AudioFrame;
 use huiyi_core::keys::KeyStore;
-use huiyi_core::listen::{ListenEngine, SpeechSegment};
-use huiyi_core::models::ModelStore;
+use huiyi_core::listen::{ListenEngine, SegmentEngine, SpeechSegment};
+use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingState};
+use huiyi_core::models::{AsrModel, ModelStore};
 use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
 use huiyi_core::session::{
@@ -25,8 +26,10 @@ pub struct AppState {
     pub keys: Arc<dyn KeyStore>,
     pub mic: Mutex<Option<MicMonitor>>,
     pub system_audio: Mutex<Option<SystemAudioMonitor>>,
-    /// 双通道 VAD；模型未下载时为 None，只保留电平功能。
-    pub speech: Arc<Mutex<Option<ListenEngine>>>,
+    /// 进行中的会议；空闲时为 None。
+    pub meeting: Arc<Mutex<Option<MeetingController>>>,
+    /// 只做 VAD 的收听：模型未下载时为 None，只保留电平功能。
+    pub speech: Arc<Mutex<Option<SegmentEngine>>>,
 }
 
 impl AppState {
@@ -45,7 +48,7 @@ impl AppState {
             }
         };
         huiyi_core::log::debug("app: 启动 huiyi-rust");
-        let speech = match ListenEngine::create(&ModelStore::from_paths()) {
+        let speech = match SegmentEngine::create(&ModelStore::from_paths()) {
             Ok(engine) => Some(engine),
             Err(error) => {
                 huiyi_core::log::debug(format!("vad: 模型未就绪，断句暂不可用 ({error})"));
@@ -59,6 +62,7 @@ impl AppState {
             keys: Arc::new(KeychainStore::new()),
             mic: Mutex::new(None),
             system_audio: Mutex::new(None),
+            meeting: Arc::new(Mutex::new(None)),
             speech: Arc::new(Mutex::new(speech)),
         }
     }
@@ -99,8 +103,57 @@ struct SpeechSegmentPayload {
     seconds: f64,
 }
 
-/// 把一帧送进 VAD，并把切好的片段发给界面（识别在下一阶段接上）。
-fn consume_frame(app: &AppHandle, speech: &Arc<Mutex<Option<ListenEngine>>>, frame: &AudioFrame) {
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PartialPayload {
+    source: String,
+    text: String,
+    lang: String,
+    start: f64,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingStatePayload {
+    state: &'static str,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingStartedPayload {
+    session_id: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingEndedPayload {
+    session_id: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MeetingStatus {
+    state: &'static str,
+    session_id: Option<String>,
+    elapsed_seconds: f64,
+    mic_enabled: bool,
+}
+
+/// 会议进行中时音频进控制器；否则只做 VAD 断句，供设置页的电平测试使用。
+fn consume_frame(
+    app: &AppHandle,
+    meeting: &Arc<Mutex<Option<MeetingController>>>,
+    speech: &Arc<Mutex<Option<SegmentEngine>>>,
+    frame: &AudioFrame,
+) {
+    if let Ok(mut guard) = meeting.lock() {
+        if let Some(controller) = guard.as_mut() {
+            let events = controller.push(frame);
+            drop(guard);
+            emit_meeting_events(app, events);
+            return;
+        }
+    }
     let Ok(mut guard) = speech.lock() else {
         return;
     };
@@ -109,6 +162,38 @@ fn consume_frame(app: &AppHandle, speech: &Arc<Mutex<Option<ListenEngine>>>, fra
     };
     for segment in engine.push(frame) {
         emit_segment(app, segment);
+    }
+}
+
+fn emit_meeting_events(app: &AppHandle, events: Vec<MeetingEvent>) {
+    for event in events {
+        match event {
+            MeetingEvent::Partial {
+                source,
+                text,
+                lang,
+                start,
+            } => {
+                let _ = app.emit(
+                    "partial",
+                    PartialPayload {
+                        source: source.id().into(),
+                        text,
+                        lang,
+                        start,
+                    },
+                );
+            }
+            MeetingEvent::Line(line) => {
+                let _ = app.emit("live-line", line);
+            }
+            MeetingEvent::State(state) => {
+                let _ = app.emit(
+                    "meeting-state",
+                    MeetingStatePayload { state: state.id() },
+                );
+            }
+        }
     }
 }
 
@@ -230,18 +315,19 @@ async fn fetch_models(
     ai::list_models(&provider, key.as_deref()).await
 }
 
-#[tauri::command]
-fn start_mic_monitor(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+/// 需要时启动麦克风采集；会议与设置页共用同一个采集器。
+fn ensure_mic_monitor(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let mut mic = state.mic.lock().map_err(|_| "麦克风状态被占用".to_string())?;
     if mic.is_some() {
         return Ok(());
     }
     let handle = app.clone();
+    let meeting = Arc::clone(&state.meeting);
     let speech = Arc::clone(&state.speech);
     let monitor = MicMonitor::start(move |event| {
         let payload = match event {
             MicEvent::Frame(frame) => {
-                consume_frame(&handle, &speech, &frame);
+                consume_frame(&handle, &meeting, &speech, &frame);
                 MicPayload {
                     level: Some(frame.level),
                     error: None,
@@ -258,21 +344,7 @@ fn start_mic_monitor(app: AppHandle, state: State<'_, AppState>) -> Result<(), S
     Ok(())
 }
 
-#[tauri::command]
-fn stop_mic_monitor(state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(mut monitor) = state
-        .mic
-        .lock()
-        .map_err(|_| "麦克风状态被占用".to_string())?
-        .take()
-    {
-        monitor.stop();
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn start_system_audio_monitor(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+fn ensure_system_audio_monitor(app: &AppHandle, state: &AppState) -> Result<(), String> {
     let mut monitor = state
         .system_audio
         .lock()
@@ -281,11 +353,12 @@ fn start_system_audio_monitor(app: AppHandle, state: State<'_, AppState>) -> Res
         return Ok(());
     }
     let handle = app.clone();
+    let meeting = Arc::clone(&state.meeting);
     let speech = Arc::clone(&state.speech);
     let started = SystemAudioMonitor::start(move |event| {
         let payload = match event {
             SystemAudioEvent::Frame(frame) => {
-                consume_frame(&handle, &speech, &frame);
+                consume_frame(&handle, &meeting, &speech, &frame);
                 SystemAudioPayload {
                     level: Some(frame.level),
                     error: None,
@@ -302,17 +375,193 @@ fn start_system_audio_monitor(app: AppHandle, state: State<'_, AppState>) -> Res
     Ok(())
 }
 
+fn stop_mic_monitor_now(state: &AppState) {
+    if let Ok(mut guard) = state.mic.lock() {
+        if let Some(mut monitor) = guard.take() {
+            monitor.stop();
+        }
+    }
+}
+
+fn stop_system_audio_now(state: &AppState) {
+    if let Ok(mut guard) = state.system_audio.lock() {
+        if let Some(mut monitor) = guard.take() {
+            monitor.stop();
+        }
+    }
+}
+
+#[tauri::command]
+fn start_mic_monitor(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_mic_monitor(&app, &state)
+}
+
+#[tauri::command]
+fn stop_mic_monitor(state: State<'_, AppState>) -> Result<(), String> {
+    stop_mic_monitor_now(&state);
+    Ok(())
+}
+
+#[tauri::command]
+fn start_system_audio_monitor(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    ensure_system_audio_monitor(&app, &state)
+}
+
 #[tauri::command]
 fn stop_system_audio_monitor(state: State<'_, AppState>) -> Result<(), String> {
-    if let Some(mut monitor) = state
-        .system_audio
-        .lock()
-        .map_err(|_| "系统声音状态被占用".to_string())?
-        .take()
-    {
-        monitor.stop();
-    }
+    stop_system_audio_now(&state);
     Ok(())
+}
+
+#[tauri::command]
+fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingStatus, String> {
+    let mut guard = state
+        .meeting
+        .lock()
+        .map_err(|_| "会议状态被占用".to_string())?;
+    if let Some(controller) = guard.as_ref() {
+        return Ok(MeetingStatus {
+            state: controller.state().id(),
+            session_id: Some(controller.id().to_string()),
+            elapsed_seconds: controller.elapsed_seconds(),
+            mic_enabled: controller.mic_enabled(),
+        });
+    }
+
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let models = ModelStore::from_paths();
+    let model = AsrModel::parse(&settings.asr_model);
+    if !models.is_ready(model) {
+        return Err(format!(
+            "{} 的本地模型尚未下载，请先运行 huiyi-cli models 或在设置里下载",
+            model.display_name()
+        ));
+    }
+    let language = settings.asr_language.trim();
+    let listen = ListenEngine::create(
+        &models,
+        model,
+        4,
+        if language.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(language)
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let store = SessionStore::open(state.paths.sessions()).map_err(|error| error.to_string())?;
+    let dst_lang = if settings.target.eq_ignore_ascii_case("auto") {
+        "zh-CN".to_string()
+    } else {
+        settings.target.clone()
+    };
+    let controller =
+        MeetingController::start(store, listen, dst_lang).map_err(|error| error.to_string())?;
+    let status = MeetingStatus {
+        state: controller.state().id(),
+        session_id: Some(controller.id().to_string()),
+        elapsed_seconds: 0.0,
+        mic_enabled: controller.mic_enabled(),
+    };
+    let session_id = controller.id().to_string();
+    *guard = Some(controller);
+    drop(guard);
+
+    // 开始会议时确保两路采集都在跑；任一失败不结束会议，只是少一路声音。
+    if let Err(error) = ensure_mic_monitor(&app, &state) {
+        huiyi_core::log::debug(format!("meeting: 麦克风不可用 ({error})"));
+    }
+    if let Err(error) = ensure_system_audio_monitor(&app, &state) {
+        huiyi_core::log::debug(format!("meeting: 系统声音不可用 ({error})"));
+    }
+    let _ = app.emit("meeting-started", MeetingStartedPayload { session_id });
+    let _ = app.emit(
+        "meeting-state",
+        MeetingStatePayload { state: "listening" },
+    );
+    Ok(status)
+}
+
+#[tauri::command]
+fn pause_meeting(
+    paused: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<MeetingState, String> {
+    let mut guard = state
+        .meeting
+        .lock()
+        .map_err(|_| "会议状态被占用".to_string())?;
+    let controller = guard.as_mut().ok_or("当前没有进行中的会议")?;
+    let next = controller.set_paused(paused);
+    let _ = app.emit("meeting-state", MeetingStatePayload { state: next.id() });
+    Ok(next)
+}
+
+#[tauri::command]
+fn set_meeting_mic(enabled: bool, state: State<'_, AppState>) -> Result<bool, String> {
+    let mut guard = state
+        .meeting
+        .lock()
+        .map_err(|_| "会议状态被占用".to_string())?;
+    let controller = guard.as_mut().ok_or("当前没有进行中的会议")?;
+    controller.set_mic_enabled(enabled);
+    Ok(controller.mic_enabled())
+}
+
+#[tauri::command]
+fn meeting_status(state: State<'_, AppState>) -> Result<MeetingStatus, String> {
+    let guard = state
+        .meeting
+        .lock()
+        .map_err(|_| "会议状态被占用".to_string())?;
+    Ok(match guard.as_ref() {
+        Some(controller) => MeetingStatus {
+            state: controller.state().id(),
+            session_id: Some(controller.id().to_string()),
+            elapsed_seconds: controller.elapsed_seconds(),
+            mic_enabled: controller.mic_enabled(),
+        },
+        None => MeetingStatus {
+            state: "idle",
+            session_id: None,
+            elapsed_seconds: 0.0,
+            mic_enabled: true,
+        },
+    })
+}
+
+#[tauri::command]
+fn stop_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let mut guard = state
+        .meeting
+        .lock()
+        .map_err(|_| "会议状态被占用".to_string())?;
+    let Some(mut controller) = guard.take() else {
+        return Ok(None);
+    };
+    let (saved, events) = controller.stop().map_err(|error| error.to_string())?;
+    drop(guard);
+    emit_meeting_events(&app, events);
+    stop_mic_monitor_now(&state);
+    stop_system_audio_now(&state);
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.reload();
+    }
+    let _ = app.emit("meeting-state", MeetingStatePayload { state: "idle" });
+    if let Some(session_id) = &saved {
+        let _ = app.emit(
+            "meeting-ended",
+            MeetingEndedPayload {
+                session_id: session_id.clone(),
+            },
+        );
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -534,6 +783,11 @@ pub fn run() {
             stop_mic_monitor,
             start_system_audio_monitor,
             stop_system_audio_monitor,
+            start_meeting,
+            pause_meeting,
+            set_meeting_mic,
+            meeting_status,
+            stop_meeting,
             open_data_dir,
             create_demo_session,
         ])

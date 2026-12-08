@@ -253,7 +253,7 @@ impl Session {
     pub fn new_live_id(now: DateTime<Utc>) -> String {
         let local = now.with_timezone(&Local);
         let suffix = &uuid::Uuid::new_v4().simple().to_string()[..4];
-        format!("{}{suffix}", local.format("%Y%m%d-%H%M%S"))
+        format!("{}-{suffix}", local.format("%Y%m%d-%H%M%S"))
     }
 }
 

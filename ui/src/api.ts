@@ -3,6 +3,8 @@ import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  MeetingState,
+  MeetingStatus,
   ProviderPreset,
   Session,
   SessionSummary,
@@ -28,4 +30,11 @@ export const api = {
   stopSystemAudio: () => invoke<void>("stop_system_audio_monitor"),
   openDataDir: () => invoke<void>("open_data_dir"),
   createDemoSession: () => invoke<SessionSummary>("create_demo_session"),
+  startMeeting: () => invoke<MeetingStatus>("start_meeting"),
+  pauseMeeting: (paused: boolean) =>
+    invoke<MeetingState>("pause_meeting", { paused }),
+  setMeetingMic: (enabled: boolean) =>
+    invoke<boolean>("set_meeting_mic", { enabled }),
+  meetingStatus: () => invoke<MeetingStatus>("meeting_status"),
+  stopMeeting: () => invoke<string | null>("stop_meeting"),
 };

@@ -7,6 +7,7 @@ pub mod error;
 pub mod keys;
 pub mod listen;
 pub mod log;
+pub mod meeting;
 pub mod models;
 pub mod paths;
 pub mod providers;

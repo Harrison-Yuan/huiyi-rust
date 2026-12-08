@@ -13,6 +13,7 @@
 - OpenAI 兼容服务的连通性检查与模型列表
 - 离线识别命令行：模型下载与 SHA-256 校验、SenseVoice / Whisper 识别
 - 麦克风与系统声音统一输出 16 kHz 单声道帧（多相 FIR 重采样），Silero VAD 自动断句
+- 实时面板：开始/暂停/停止会议，两路逐字稿与实时草稿，结束后写入 `session.json`
 - 麦克风电平测试
 - ScreenCaptureKit 系统声音采集与电平测试（首次使用需要「屏幕与系统录音」权限）
 
@@ -53,6 +54,12 @@ npm --prefix ui run dev
 
 # 只用 VAD 断句（约 1.8 MB 模型），按 100 ms 分块模拟实时收集
 ./scripts/cargo-macos.sh run -p huiyi-cli -- vad <wav>
+
+# 模拟一场会议：VAD 断句 → 识别，打印逐字稿与实时草稿
+./scripts/cargo-macos.sh run -p huiyi-cli -- listen <wav>
+
+# 跑完整会议流程并写入 session.json（适合验证记录格式）
+./scripts/cargo-macos.sh run -p huiyi-cli -- meeting <wav>
 ```
 
 模型文件落在 `~/Library/Application Support/HuiYi/models`（可用 `HUIYI_DATA` 改），
@@ -74,7 +81,7 @@ macOS 会弹窗要求允许「屏幕与系统录音」。开发时通常授权�
 ## 目录
 
 ```text
-crates/huiyi-core       领域模型、设置、会议记录、AI 客户端、音频帧与重采样、模型下载、识别、VAD
+crates/huiyi-core       领域模型、设置、会议记录、AI 客户端、音频帧与重采样、模型下载、识别、VAD、实时听写
 crates/huiyi-platform   平台服务（macOS Keychain、麦克风、系统声音）
 crates/huiyi-cli        命令行（模型管理、离线识别、VAD 断句）
 src-tauri               Tauri 应用、命令、托盘

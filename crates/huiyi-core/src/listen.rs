@@ -1,13 +1,23 @@
-//! 实时收听：两路 16 kHz 帧分别送进 Silero VAD，切成语音片段。
+//! 实时收听：两路 16 kHz 帧分别送进 Silero VAD，切句后交给识别器。
 //!
-//! 这一层只知道“哪里有人在说话”，不做识别；识别与逐字稿属于下一阶段。
+//! 两路各有自己的 VAD 和断句时间轴，共用同一个识别器；识别在单独的工作线程里做，
+//! 不阻塞采集回调。有人正在说话时，每约 600 ms 把最近几秒重新识别一次，作为实时草稿。
 //! 参考实现：`huiyi/src/HuiYi.Core/Speech/ListenEngine.cs`。
 
-use crate::asr::SAMPLE_RATE;
+use crate::asr::{Recognizer, SAMPLE_RATE};
 use crate::audio::{AudioFrame, AudioSource};
 use crate::error::Result;
-use crate::models::ModelStore;
+use crate::models::{AsrModel, ModelStore};
 use crate::vad::{Vad, VadOptions};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+/// 实时草稿的刷新间隔。
+const PARTIAL_EVERY: Duration = Duration::from_millis(600);
+/// 草稿只识别最近这么多秒：长句每次刷新都整段解码太贵。
+const PARTIAL_SECONDS: usize = 6;
 
 /// 一段被 VAD 切出来的语音。
 #[derive(Clone, Debug)]
@@ -27,12 +37,39 @@ impl SpeechSegment {
     }
 }
 
+/// 一句识别完成的语音。
+#[derive(Clone, Debug)]
+pub struct HeardLine {
+    pub source: AudioSource,
+    pub text: String,
+    pub lang: String,
+    /// 从开始收听算起的秒数。
+    pub start: f64,
+    pub end: f64,
+}
+
+/// 收听过程中产生的事件。
+#[derive(Clone, Debug)]
+pub enum ListenEvent {
+    /// 正在说的这一句的草稿。
+    Partial {
+        source: AudioSource,
+        text: String,
+        lang: String,
+        start: f64,
+    },
+    /// 一句说完的最终结果。
+    Final(HeardLine),
+}
+
 /// 单路（麦克风或系统声音）的 VAD。
 pub struct ChannelListener {
     source: AudioSource,
     vad: Vad,
     /// 因为通道关闭而跳过、没有送进 VAD 的样本数，用来保持时间轴对齐。
     skipped: i64,
+    /// 送进 VAD 的样本数。
+    fed: i64,
 }
 
 impl ChannelListener {
@@ -41,6 +78,7 @@ impl ChannelListener {
             source,
             vad: Vad::create(store, options)?,
             skipped: 0,
+            fed: 0,
         })
     }
 
@@ -48,8 +86,18 @@ impl ChannelListener {
         self.source
     }
 
+    /// 已处理的样本数（含跳过的），用来算片段的绝对时间。
+    pub fn position(&self) -> i64 {
+        self.skipped + self.fed
+    }
+
+    pub fn detected(&self) -> bool {
+        self.vad.detected()
+    }
+
     /// 送入一块 16 kHz 音频，返回这一块切好的片段。
     pub fn push(&mut self, samples: &[f32]) -> Vec<SpeechSegment> {
+        self.fed += samples.len() as i64;
         self.vad.accept(samples);
         self.take()
     }
@@ -87,14 +135,14 @@ impl ChannelListener {
     }
 }
 
-/// 双通道收听：麦克风与系统声音各自断句，互不干扰。
-pub struct ListenEngine {
+/// 双通道收听：麦克风与系统声音各自断句，互不干扰（只有 VAD，不做识别）。
+pub struct SegmentEngine {
     mic: ChannelListener,
     system: ChannelListener,
     mic_enabled: bool,
 }
 
-impl ListenEngine {
+impl SegmentEngine {
     pub fn create(store: &ModelStore) -> Result<Self> {
         let options = VadOptions::default();
         Ok(Self {
@@ -142,6 +190,238 @@ impl ListenEngine {
     }
 }
 
+struct Channel {
+    listener: ChannelListener,
+    /// 这一句从开始到现在的样本，用来生成实时草稿。
+    partial: Vec<f32>,
+    last_partial: Option<Instant>,
+}
+
+enum Job {
+    Partial {
+        source: AudioSource,
+        samples: Vec<f32>,
+        start: f64,
+    },
+    Final {
+        source: AudioSource,
+        samples: Vec<f32>,
+        start: f64,
+        end: f64,
+    },
+}
+
+/// 完整的实时收听：VAD → 识别，两路并行输入、串行解码。
+pub struct ListenEngine {
+    mic: Channel,
+    system: Channel,
+    mic_enabled: bool,
+    sender: Option<Sender<Job>>,
+    worker: Option<JoinHandle<()>>,
+    events: Arc<Mutex<Vec<ListenEvent>>>,
+}
+
+impl ListenEngine {
+    /// 创建时会加载识别模型（约 240 MB），模型未下载时返回明确错误。
+    pub fn create(
+        store: &ModelStore,
+        model: AsrModel,
+        threads: usize,
+        language: Option<&str>,
+    ) -> Result<Self> {
+        let recognizer = Arc::new(Recognizer::create(store, model, threads, language)?);
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let worker_events = Arc::clone(&events);
+        let worker = thread::Builder::new()
+            .name("huiyi-listen".into())
+            .spawn(move || run_worker(receiver, recognizer, worker_events))
+            .map_err(|error| {
+                crate::error::CoreError::Message(format!("无法启动识别线程：{error}"))
+            })?;
+        let options = VadOptions::default();
+        Ok(Self {
+            mic: Channel {
+                listener: ChannelListener::create(store, AudioSource::Mic, options)?,
+                partial: Vec::new(),
+                last_partial: None,
+            },
+            system: Channel {
+                listener: ChannelListener::create(store, AudioSource::System, options)?,
+                partial: Vec::new(),
+                last_partial: None,
+            },
+            mic_enabled: true,
+            sender: Some(sender),
+            worker: Some(worker),
+            events,
+        })
+    }
+
+    pub fn set_mic_enabled(&mut self, enabled: bool) {
+        self.mic_enabled = enabled;
+        if !enabled {
+            self.mic.partial.clear();
+            self.mic.last_partial = None;
+        }
+    }
+
+    pub fn mic_enabled(&self) -> bool {
+        self.mic_enabled
+    }
+
+    /// 送入一帧；识别结果稍后通过 `drain` 取走。
+    pub fn push(&mut self, frame: &AudioFrame) {
+        let Some(sender) = self.sender.clone() else {
+            return;
+        };
+        let channel = match frame.source {
+            AudioSource::Mic if self.mic_enabled => &mut self.mic,
+            AudioSource::Mic => {
+                self.mic.listener.skip(frame.samples.len());
+                return;
+            }
+            AudioSource::System => &mut self.system,
+        };
+
+        // 草稿缓冲：只留最近几秒。
+        channel.partial.extend_from_slice(&frame.samples);
+        let cap = PARTIAL_SECONDS * SAMPLE_RATE as usize;
+        if channel.partial.len() > cap {
+            let excess = channel.partial.len() - cap;
+            channel.partial.drain(..excess);
+        }
+
+        let segments = channel.listener.push(&frame.samples);
+        if !segments.is_empty() {
+            // 这一句结束了：草稿作废，等下一句重新开始。
+            channel.partial.clear();
+            channel.last_partial = None;
+            for segment in segments {
+                let _ = sender.send(Job::Final {
+                    source: segment.source,
+                    samples: segment.samples,
+                    start: segment.start,
+                    end: segment.end,
+                });
+            }
+            return;
+        }
+
+        if !channel.listener.detected() || channel.partial.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let due = channel
+            .last_partial
+            .map(|last| now.duration_since(last) >= PARTIAL_EVERY)
+            .unwrap_or(true);
+        if !due {
+            return;
+        }
+        channel.last_partial = Some(now);
+        let end = channel.listener.position() as f64 / SAMPLE_RATE as f64;
+        let start = end - channel.partial.len() as f64 / SAMPLE_RATE as f64;
+        let _ = sender.send(Job::Partial {
+            source: channel.listener.source(),
+            samples: channel.partial.clone(),
+            start,
+        });
+    }
+
+    /// 取走已经就绪的事件；通常每帧调用一次。
+    pub fn drain(&self) -> Vec<ListenEvent> {
+        match self.events.lock() {
+            Ok(mut events) => std::mem::take(&mut *events),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        }
+    }
+
+    /// 结束收听：把两路仍在说的内容也识别完，并等识别线程退出。
+    pub fn finish(&mut self) {
+        let Some(sender) = self.sender.take() else {
+            return;
+        };
+        let mic = self.mic.listener.flush();
+        let system = self.system.listener.flush();
+        for segment in mic.into_iter().chain(system) {
+            let _ = sender.send(Job::Final {
+                source: segment.source,
+                samples: segment.samples,
+                start: segment.start,
+                end: segment.end,
+            });
+        }
+        drop(sender);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.mic.partial.clear();
+        self.system.partial.clear();
+    }
+}
+
+impl Drop for ListenEngine {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+fn run_worker(
+    receiver: Receiver<Job>,
+    recognizer: Arc<Recognizer>,
+    events: Arc<Mutex<Vec<ListenEvent>>>,
+) {
+    while let Ok(job) = receiver.recv() {
+        let event = match job {
+            Job::Partial {
+                source,
+                samples,
+                start,
+                ..
+            } => {
+                let recognized = recognizer.recognize(&samples);
+                if recognized.text.is_empty() {
+                    None
+                } else {
+                    Some(ListenEvent::Partial {
+                        source,
+                        text: recognized.text,
+                        lang: recognized.lang,
+                        start,
+                    })
+                }
+            }
+            Job::Final {
+                source,
+                samples,
+                start,
+                end,
+            } => {
+                let recognized = recognizer.recognize(&samples);
+                if recognized.text.is_empty() {
+                    None
+                } else {
+                    Some(ListenEvent::Final(HeardLine {
+                        source,
+                        text: recognized.text,
+                        lang: recognized.lang,
+                        start,
+                        end,
+                    }))
+                }
+            }
+        };
+        if let Some(event) = event {
+            let mut events = match events.lock() {
+                Ok(events) => events,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            events.push(event);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,5 +435,18 @@ mod tests {
             end: 2.5,
         };
         assert!((segment.seconds() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn heard_line_keeps_source_and_time() {
+        let line = HeardLine {
+            source: AudioSource::Mic,
+            text: "你好".into(),
+            lang: "zh-CN".into(),
+            start: 2.0,
+            end: 3.5,
+        };
+        assert_eq!(line.source, AudioSource::Mic);
+        assert!((line.end - line.start - 1.5).abs() < 1e-9);
     }
 }

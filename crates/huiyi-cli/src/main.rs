@@ -3,9 +3,12 @@
 //! 用法见 `huiyi-cli --help`。
 
 use huiyi_core::asr::{read_wave_16k, Recognizer, SAMPLE_RATE};
-use huiyi_core::audio::AudioSource;
-use huiyi_core::listen::{ChannelListener, SpeechSegment};
+use huiyi_core::audio::{AudioFrame, AudioSource};
+use huiyi_core::listen::{ChannelListener, ListenEngine, ListenEvent, SpeechSegment};
+use huiyi_core::meeting::{MeetingController, MeetingEvent};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
+use huiyi_core::paths;
+use huiyi_core::session::SessionStore;
 use huiyi_core::vad::VadOptions;
 use std::io::Write;
 use std::path::Path;
@@ -31,6 +34,8 @@ fn run(args: &[String]) -> Result<(), String> {
     match command.as_str() {
         "models" => cmd_models(&args[1..]),
         "transcribe" | "asr" => cmd_transcribe(&args[1..]),
+        "listen" => cmd_listen(&args[1..]),
+        "meeting" => cmd_meeting(&args[1..]),
         "vad" | "segments" => cmd_vad(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -52,6 +57,12 @@ fn print_usage() {
       对 16 kHz 单声道 WAV 做离线识别
   huiyi-cli vad <wav> [--official] [--no-download] [--json]
       用 Silero VAD 把 WAV 切成语音片段，只下载约 1.8 MB 的 VAD 模型
+  huiyi-cli listen <wav> [--model <id>] [--language <code>] [--threads <n>]
+                      [--official] [--no-download]
+      模拟一场会议：VAD 断句 → SenseVoice 识别，打印逐字稿与实时草稿
+  huiyi-cli meeting <wav> [--model <id>] [--language <code>] [--threads <n>]
+                      [--official] [--no-download]
+      把 WAV 当成一场会议跑完整流程，并写入 session.json
 
 模型 id：sensevoice（默认）、whisper-base、whisper-small
 语言：auto（默认）或 zh、en、ja、ko、yue 等
@@ -167,19 +178,7 @@ fn cmd_transcribe(args: &[String]) -> Result<(), String> {
     }
 
     let store = ModelStore::from_paths();
-    if !store.is_ready(options.model) {
-        if options.no_download {
-            return Err(format!(
-                "{} 的模型尚未下载；去掉 --no-download 或先运行 huiyi-cli models",
-                options.model.display_name()
-            ));
-        }
-        eprintln!("正在下载 {} 的模型……", options.model.display_name());
-        store
-            .ensure(options.model, !options.official, &mut progress_printer())
-            .map_err(|error| error.to_string())?;
-        eprintln!();
-    }
+    ensure_models(&store, &options)?;
 
     let samples = read_wave_16k(path).map_err(|error| error.to_string())?;
     if samples.is_empty() {
@@ -248,6 +247,166 @@ fn cmd_transcribe(args: &[String]) -> Result<(), String> {
         elapsed,
         rtf
     );
+    Ok(())
+}
+
+/// 模型缺失时按需下载；`--no-download` 时直接报错。
+fn ensure_models(store: &ModelStore, options: &Options) -> Result<(), String> {
+    if store.is_ready(options.model) {
+        return Ok(());
+    }
+    if options.no_download {
+        return Err(format!(
+            "{} 的模型尚未下载；去掉 --no-download 或先运行 huiyi-cli models",
+            options.model.display_name()
+        ));
+    }
+    eprintln!("正在下载 {} 的模型……", options.model.display_name());
+    store
+        .ensure(options.model, !options.official, &mut progress_printer())
+        .map_err(|error| error.to_string())?;
+    eprintln!();
+    Ok(())
+}
+
+fn cmd_listen(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let wav = options
+        .positional
+        .first()
+        .ok_or("需要给出一个 WAV 文件路径")?;
+    let path = Path::new(wav);
+    if !path.is_file() {
+        return Err(format!("找不到文件：{wav}"));
+    }
+
+    let store = ModelStore::from_paths();
+    ensure_models(&store, &options)?;
+
+    let samples = read_wave_16k(path).map_err(|error| error.to_string())?;
+    if samples.is_empty() {
+        return Err("WAV 里没有音频".into());
+    }
+    let language = options.language.trim();
+    let mut engine = ListenEngine::create(
+        &store,
+        options.model,
+        options.threads,
+        if language.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(language)
+        },
+    )
+    .map_err(|error| error.to_string())?;
+
+    let started = Instant::now();
+    let chunk = SAMPLE_RATE as usize / 10;
+    for (index, slice) in samples.chunks(chunk).enumerate() {
+        let frame = AudioFrame::new(
+            AudioSource::System,
+            slice.to_vec(),
+            (index * chunk) as f64 / SAMPLE_RATE as f64,
+        );
+        engine.push(&frame);
+    }
+    engine.finish();
+    let events = engine.drain();
+    let elapsed = started.elapsed().as_secs_f64();
+
+    let mut finals = 0;
+    let mut partials = 0;
+    for event in &events {
+        match event {
+            ListenEvent::Partial { text, start, .. } => {
+                partials += 1;
+                println!("草稿 [{start:6.2}s] {text}");
+            }
+            ListenEvent::Final(line) => {
+                finals += 1;
+                println!(
+                    "[{:6.2}s → {:6.2}s] ({}) {}",
+                    line.start, line.end, line.lang, line.text
+                );
+            }
+        }
+    }
+    eprintln!("{finals} 句逐字稿，{partials} 次实时草稿，用时 {elapsed:.2} 秒");
+    Ok(())
+}
+
+fn cmd_meeting(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let wav = options
+        .positional
+        .first()
+        .ok_or("需要给出一个 WAV 文件路径")?;
+    let path = Path::new(wav);
+    if !path.is_file() {
+        return Err(format!("找不到文件：{wav}"));
+    }
+
+    let store = ModelStore::from_paths();
+    ensure_models(&store, &options)?;
+    let samples = read_wave_16k(path).map_err(|error| error.to_string())?;
+    if samples.is_empty() {
+        return Err("WAV 里没有音频".into());
+    }
+    let language = options.language.trim();
+    let listen = ListenEngine::create(
+        &store,
+        options.model,
+        options.threads,
+        if language.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(language)
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let sessions =
+        SessionStore::open(paths::paths().sessions()).map_err(|error| error.to_string())?;
+    let mut controller =
+        MeetingController::start(sessions, listen, "zh-CN").map_err(|error| error.to_string())?;
+    let meeting_id = controller.id().to_string();
+
+    let mut lines = 0;
+    let mut partials = 0;
+    let chunk = SAMPLE_RATE as usize / 10;
+    for (index, slice) in samples.chunks(chunk).enumerate() {
+        let frame = AudioFrame::new(
+            AudioSource::System,
+            slice.to_vec(),
+            (index * chunk) as f64 / SAMPLE_RATE as f64,
+        );
+        for event in controller.push(&frame) {
+            match event {
+                MeetingEvent::Line(line) => {
+                    lines += 1;
+                    println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+                }
+                MeetingEvent::Partial { .. } => partials += 1,
+                MeetingEvent::State(_) => {}
+            }
+        }
+    }
+    let (saved, events) = controller.stop().map_err(|error| error.to_string())?;
+    for event in events {
+        if let MeetingEvent::Line(line) = event {
+            lines += 1;
+            println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+        }
+    }
+    match saved {
+        Some(id) => {
+            let file = paths::paths().sessions().join(&id).join("session.json");
+            println!(
+                "已保存会议 {id}：{}\n{lines} 句逐字稿，{partials} 次实时草稿",
+                file.display()
+            );
+        }
+        None => println!("没有听到语音，未保存会议（{meeting_id}）"),
+    }
     Ok(())
 }
 

@@ -16,7 +16,8 @@
   - AI 平台预设、请求体构造（无 `max_tokens`、按平台关闭 thinking）
   - AI 连通性检查、模型列表
   - `audio`：`AudioFrame` / `AudioSource`、多相 FIR 重采样（跨块一致）、电平
-  - `listen`：双通道 `ListenEngine`，Silero VAD 切句并输出带起止时间的片段
+  - `listen`：双通道 VAD → SenseVoice 识别，约 600 ms 一次的实时草稿与最终逐字稿
+  - `meeting`：会议状态机、逐字稿按时间追加、2 秒防抖保存、空会议不落盘
   - `models`：SenseVoice / Whisper Base / Whisper Small / Silero VAD / CAM++ 文件清单，
     SHA-256 与大小校验、国内镜像优先、`.ok` 标记、断点重下
   - `asr`：sherpa-onnx `OfflineRecognizer`，SenseVoice 与 Whisper、WAV 读取、任意采样率转 16 kHz
@@ -29,6 +30,8 @@
   - `models`：下载并校验模型，`--check` 只检查
   - `transcribe <wav>`：离线识别，支持 `--model`、`--language`、`--threads`、`--json`
   - `vad <wav>`：用 Silero VAD 切出语音片段，支持 `--json`
+  - `listen <wav>`：VAD → 识别，打印逐字稿与实时草稿
+  - `meeting <wav>`：把 WAV 当成一场会议跑完整流程并写入 `session.json`
 - Tauri 命令
   - `app_info`、`load_settings`、`save_settings`
   - `list_sessions`、`refresh_sessions`、`get_session`、`create_demo_session`
@@ -37,11 +40,13 @@
   - `start_mic_monitor`、`stop_mic_monitor`
   - `start_system_audio_monitor`、`stop_system_audio_monitor`
   - `open_data_dir`
+  - `start_meeting`、`pause_meeting`、`set_meeting_mic`、`meeting_status`、`stop_meeting`
 - React 界面
   - 会议记录列表与详情、逐字稿和纪要展示
+  - 实时面板：开始/暂停/停止、麦克风开关、逐字稿与实时草稿
   - 设置页：AI 服务、Keychain 密钥、连接检查、模型列表
   - 麦克风电平测试、系统声音电平测试
-- 测试：21 个 Rust 单元测试通过
+- 测试：39 个 Rust 单元测试通过
 - 开发脚本：`scripts/cargo-macos.sh`（补 Swift 桥接库与 `/usr/lib/swift` 运行时）
 
 验证命令：
@@ -196,41 +201,51 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
-## M3 实时听写与会话保存（P0）
+## M3 实时听写与会话保存（P0，主体完成）
 
 目标：点“开始会议”后，逐字稿实时出现，会议结束写入 `session.json`。
 
-- [ ] `huiyi-core::listen`
-  - [ ] VAD → 识别 → partial / final
-  - [ ] partial 每 ~600 ms 刷新
-  - [ ] 双通道并行识别，共享识别器
-  - [ ] 短句、长句、抢话
-  - [ ] 错误事件
-- [ ] `huiyi-core::meeting`
-  - [ ] `MeetingController` 状态机：Idle / Listening / Paused / Ending
-  - [ ] 开始/暂停/结束
-  - [ ] 追加 `TranscriptLine`
-  - [ ] `session.json` 防抖保存（最多每 2 秒）
-  - [ ] 会议 id 生成规则与 C# 一致
-- [ ] Tauri
-  - [ ] `start_meeting`、`pause_meeting`、`stop_meeting`
-  - [ ] 事件：`meeting-state`、`live-line`、`partial`、`meeting-ended`
-  - [ ] 关闭窗口不结束会议
-- [ ] React 实时面板
-  - [ ] 深色面板、开始会议、暂停、麦克风开关
-  - [ ] 原文/译文对照
-  - [ ] 发言人标签、时间
-  - [ ] 空状态、错误状态
+- [x] `huiyi-core::listen`
+  - [x] VAD → 识别 → partial / final
+  - [x] partial 每 ~600 ms 刷新（只看最近 6 秒）
+  - [x] 双通道并行输入，共享识别器；识别在单独工作线程
+  - [x] 短句、长句（12 秒强制切）、两路抢话互不干扰
+  - [x] 初始化错误返回给调用方；识别为空的行直接跳过
+- [x] `huiyi-core::meeting`
+  - [x] `MeetingController` 状态机：Idle / Listening / Paused / Ending
+  - [x] 开始/暂停/继续/结束
+  - [x] 追加 `TranscriptLine`（按时间插入，两路交错也保持顺序）
+  - [x] `session.json` 防抖保存（最多每 2 秒，结束必存）
+  - [x] 会议 id 生成规则与 C# 一致（本地时间 + 4 位十六进制）
+  - [x] 空会议结束即删除文件夹
+- [x] Tauri
+  - [x] `start_meeting`、`pause_meeting`、`set_meeting_mic`、`meeting_status`、`stop_meeting`
+  - [x] 事件：`meeting-state`、`meeting-started`、`live-line`、`partial`、`meeting-ended`
+  - [x] 关闭窗口不结束会议（窗口只是隐藏）
+- [x] React 实时面板
+  - [x] 深色面板、开始会议、暂停、停止并保存、麦克风开关
+  - [ ] 原文/译文对照（译文在 M4 接上）
+  - [x] 发言人标签（电脑 / 麦克风）、时间
+  - [x] 空状态、错误状态、实时草稿光标
 - [ ] 测试
   - [ ] `session.json` golden fixture（用 C# 版真实记录做对照）
-  - [ ] 双通道、暂停、异常结束
-  - [ ] 保存频率与原子写入
+  - [ ] 双通道、暂停、异常结束的集成测试
+  - [x] 保存为临时文件再原子改名；行顺序与时间字段有单测
 
 验收：
 
-- 一场 10 分钟的真实会议，结束后记录能在现有 Windows/Android/Cicada 中打开。
-- 关闭应用再打开，记录仍在。
-- 没有语音时不留下空会议。
+- [ ] 一场 10 分钟的真实会议，结束后记录能在现有 Windows/Android/Cicada 中打开（需人工验证）。
+- [x] 关闭应用再打开，记录仍在（已落盘的 `session.json` 会被重新读取）。
+- [x] 没有语音时不留下空会议。
+
+验证记录（2026-12-08）：
+
+- `huiyi-cli listen` 跑完整链路：中文 7.9 秒 → 1 句逐字稿 + 1 次实时草稿；英文 6.6 秒 → 1 句，用时均 < 0.5 秒。
+- `huiyi-cli meeting` 写出 `Sessions/20261208-163655-648c/session.json`，字段与 Cicada 一致；id 为本地时间 + 4 位十六进制。
+- 同一命令跑 0.005 秒静音 WAV：提示未保存，`Sessions` 下没有留下空文件夹。
+- 39 个 Rust 单元测试通过（M3 新增 5 个：行时间顺序、通道映射、状态 id、片段与事件结构）。
+
+参考：`MeetingController.cs`、`Sessions.cs`、`ListenEngine.cs`。
 
 ---
 

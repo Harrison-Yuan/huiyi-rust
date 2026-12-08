@@ -1,19 +1,26 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { LiveView } from "./LiveView";
 import { RecordsView } from "./RecordsView";
 import { SettingsView } from "./SettingsView";
 import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  MeetingEndedPayload,
+  MeetingStartedPayload,
+  MeetingStatePayload,
+  MeetingStatus,
   MicPayload,
+  PartialLine,
   ProviderPreset,
   Session,
   SessionSummary,
+  TranscriptLine,
 } from "./types";
 
-type View = "records" | "settings";
+type View = "records" | "live" | "settings";
 
 function readError(error: unknown): string {
   if (typeof error === "string") return error;
@@ -23,7 +30,8 @@ function readError(error: unknown): string {
 
 function newProvider(preset: ProviderPreset | undefined): AiProvider | null {
   if (!preset) return null;
-  const random = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2);
+  const random =
+    globalThis.crypto?.randomUUID?.() ?? Math.random().toString(16).slice(2);
   return {
     id: random.replace(/-/g, "").slice(0, 10),
     preset: preset.id,
@@ -58,19 +66,39 @@ export function App() {
   const [systemAudioLevel, setSystemAudioLevel] = useState(0);
   const [systemAudioError, setSystemAudioError] = useState<string | null>(null);
 
+  const [meeting, setMeeting] = useState<MeetingStatus>({
+    state: "idle",
+    sessionId: null,
+    elapsedSeconds: 0,
+    micEnabled: true,
+  });
+  const [meetingElapsed, setMeetingElapsed] = useState(0);
+  const [meetingLines, setMeetingLines] = useState<TranscriptLine[]>([]);
+  const [partials, setPartials] = useState<PartialLine[]>([]);
+  const [meetingBusy, setMeetingBusy] = useState(false);
+  const [meetingError, setMeetingError] = useState<string | null>(null);
+
   useEffect(() => {
     void (async () => {
       try {
-        const [nextInfo, nextSettings, nextSessions, nextPresets] = await Promise.all([
-          api.appInfo(),
-          api.loadSettings(),
-          api.listSessions(),
-          api.providerPresets(),
-        ]);
+        const [nextInfo, nextSettings, nextSessions, nextPresets, nextMeeting] =
+          await Promise.all([
+            api.appInfo(),
+            api.loadSettings(),
+            api.listSessions(),
+            api.providerPresets(),
+            api.meetingStatus(),
+          ]);
         setInfo(nextInfo);
         setSettings(nextSettings);
         setSessions(nextSessions);
         setPresets(nextPresets);
+        setMeeting(nextMeeting);
+        setMeetingElapsed(nextMeeting.elapsedSeconds);
+        if (nextMeeting.sessionId) {
+          const live = await api.getSession(nextMeeting.sessionId);
+          if (live) setMeetingLines(live.lines);
+        }
 
         const active =
           nextSettings.providers.find(
@@ -79,7 +107,8 @@ export function App() {
         setProviderDraft(
           active ??
             newProvider(
-              nextPresets.find((preset) => preset.id === "deepseek") ?? nextPresets[0],
+              nextPresets.find((preset) => preset.id === "deepseek") ??
+                nextPresets[0],
             ),
         );
 
@@ -159,12 +188,95 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    let disposed = false;
+    const stops: Array<() => void> = [];
+    const add = (stop: Promise<() => void>) => {
+      stop
+        .then((unlisten) => {
+          if (disposed) unlisten();
+          else stops.push(unlisten);
+        })
+        .catch(() => {});
+    };
+
+    add(
+      listen<MeetingStatePayload>("meeting-state", (event) => {
+        setMeeting((previous) => ({ ...previous, state: event.payload.state }));
+      }),
+    );
+    add(
+      listen<MeetingStartedPayload>("meeting-started", (event) => {
+        setMeeting((previous) => ({
+          ...previous,
+          state: "listening",
+          sessionId: event.payload.sessionId,
+        }));
+        setMeetingLines([]);
+        setPartials([]);
+        setMeetingElapsed(0);
+        setMeetingError(null);
+      }),
+    );
+    add(
+      listen<TranscriptLine>("live-line", (event) => {
+        const line = event.payload;
+        setMeetingLines((previous) => {
+          const next = [...previous, line];
+          next.sort((a, b) => a.t - b.t);
+          return next;
+        });
+        const source = line.speaker === "me" ? "mic" : "system";
+        setPartials((previous) =>
+          previous.filter((partial) => partial.source !== source),
+        );
+      }),
+    );
+    add(
+      listen<PartialLine>("partial", (event) => {
+        const partial = event.payload;
+        setPartials((previous) => [
+          ...previous.filter((item) => item.source !== partial.source),
+          partial,
+        ]);
+      }),
+    );
+    add(
+      listen<MeetingEndedPayload>("meeting-ended", () => {
+        setPartials([]);
+        setMessage("会议已保存");
+        api
+          .refreshSessions()
+          .then(setSessions)
+          .catch(() => {});
+      }),
+    );
+
+    return () => {
+      disposed = true;
+      stops.forEach((stop) => stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (meeting.state !== "listening") return;
+    const timer = window.setInterval(
+      () => setMeetingElapsed((previous) => previous + 1),
+      1000,
+    );
+    return () => window.clearInterval(timer);
+  }, [meeting.state]);
+
   const patchSettings = (patch: Partial<AppSettings>) => {
-    setSettings((previous) => (previous ? { ...previous, ...patch } : previous));
+    setSettings((previous) =>
+      previous ? { ...previous, ...patch } : previous,
+    );
   };
 
   const patchProvider = (patch: Partial<AiProvider>) => {
-    setProviderDraft((previous) => (previous ? { ...previous, ...patch } : previous));
+    setProviderDraft((previous) =>
+      previous ? { ...previous, ...patch } : previous,
+    );
   };
 
   const selectSession = async (id: string) => {
@@ -189,7 +301,7 @@ export function App() {
         preferId ??
         (selectedId && list.some((item) => item.id === selectedId)
           ? selectedId
-          : list[0]?.id ?? null);
+          : (list[0]?.id ?? null));
       setSelectedId(nextId);
       setSession(nextId ? await api.getSession(nextId) : null);
     } catch (reason) {
@@ -293,10 +405,16 @@ export function App() {
     try {
       setBusy("正在保存设置…");
       const providers = [
-        ...settings.providers.filter((provider) => provider.id !== providerDraft.id),
+        ...settings.providers.filter(
+          (provider) => provider.id !== providerDraft.id,
+        ),
         providerDraft,
       ];
-      const next = { ...settings, providers, activeProviderId: providerDraft.id };
+      const next = {
+        ...settings,
+        providers,
+        activeProviderId: providerDraft.id,
+      };
       await api.saveSettings(next);
       setSettings(next);
       setMessage("设置已保存");
@@ -332,8 +450,7 @@ export function App() {
   };
 
   const newProviderFromDefault = () => {
-    const preset =
-      presets.find((item) => item.id === "deepseek") ?? presets[0];
+    const preset = presets.find((item) => item.id === "deepseek") ?? presets[0];
     const provider = newProvider(preset);
     if (!provider) return;
     setProviderDraft(provider);
@@ -376,6 +493,66 @@ export function App() {
     }
   };
 
+  const startMeeting = async () => {
+    setMeetingBusy(true);
+    setMeetingError(null);
+    try {
+      const status = await api.startMeeting();
+      setMeeting(status);
+      setMeetingElapsed(status.elapsedSeconds);
+      setMeetingLines([]);
+      setPartials([]);
+      setView("live");
+      setMessage("会议已开始");
+    } catch (reason) {
+      setMeetingError(readError(reason));
+      setView("live");
+    } finally {
+      setMeetingBusy(false);
+    }
+  };
+
+  const togglePauseMeeting = async () => {
+    try {
+      const next = await api.pauseMeeting(meeting.state === "listening");
+      setMeeting((previous) => ({ ...previous, state: next }));
+    } catch (reason) {
+      setMeetingError(readError(reason));
+    }
+  };
+
+  const stopMeeting = async () => {
+    setMeetingBusy(true);
+    try {
+      const saved = await api.stopMeeting();
+      setMeeting({
+        state: "idle",
+        sessionId: null,
+        elapsedSeconds: 0,
+        micEnabled: true,
+      });
+      setPartials([]);
+      if (saved) {
+        setSessions(await api.refreshSessions());
+      } else {
+        setMessage("没有听到内容，未保存会议");
+      }
+    } catch (reason) {
+      setMeetingError(readError(reason));
+    } finally {
+      setMeetingBusy(false);
+    }
+  };
+
+  const toggleMeetingMic = async () => {
+    try {
+      const enabled = await api.setMeetingMic(!meeting.micEnabled);
+      setMeeting((previous) => ({ ...previous, micEnabled: enabled }));
+    } catch (reason) {
+      setMeetingError(readError(reason));
+    }
+  };
+
   const openDataDir = () => {
     api.openDataDir().catch((reason) => setError(readError(reason)));
   };
@@ -405,21 +582,32 @@ export function App() {
           >
             <span>设置</span>
           </button>
-          <button className="nav-item disabled" disabled>
+          <button
+            className={`nav-item ${view === "live" ? "active" : ""}`}
+            onClick={() => setView("live")}
+          >
             <span>实时面板</span>
-            <small>下一阶段</small>
+            {meeting.state !== "idle" && <small>收听中</small>}
           </button>
         </nav>
 
         <div className="sidebar-footer">
           <div className="status-row">
-            <span className={`status-dot ${micOn || systemAudioOn ? "on" : ""}`} />
+            <span
+              className={`status-dot ${
+                meeting.state !== "idle" || micOn || systemAudioOn ? "on" : ""
+              }`}
+            />
             <span>
-              {systemAudioOn
-                ? "系统声音监听中"
-                : micOn
-                  ? "麦克风监听中"
-                  : "空闲"}
+              {meeting.state === "listening"
+                ? "会议收听中"
+                : meeting.state === "paused"
+                  ? "会议已暂停"
+                  : systemAudioOn
+                    ? "系统声音监听中"
+                    : micOn
+                      ? "麦克风监听中"
+                      : "空闲"}
             </span>
           </div>
           <div className="footer-meta">
@@ -441,6 +629,21 @@ export function App() {
 
         {loading && !settings ? (
           <div className="loading">正在加载会译…</div>
+        ) : view === "live" ? (
+          <LiveView
+            state={meeting.state}
+            elapsed={meetingElapsed}
+            micEnabled={meeting.micEnabled}
+            lines={meetingLines}
+            partials={partials}
+            busy={meetingBusy}
+            error={meetingError}
+            onStart={() => void startMeeting()}
+            onPause={() => void togglePauseMeeting()}
+            onStop={() => void stopMeeting()}
+            onToggleMic={() => void toggleMeetingMic()}
+            onDismissError={() => setMeetingError(null)}
+          />
         ) : view === "records" ? (
           <RecordsView
             sessions={sessions}

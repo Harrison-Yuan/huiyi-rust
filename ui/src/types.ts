@@ -175,3 +175,31 @@ export interface MicPayload {
   level: number | null;
   error: string | null;
 }
+
+export type MeetingState = "idle" | "listening" | "paused" | "ending";
+
+export interface MeetingStatus {
+  state: MeetingState;
+  sessionId?: string | null;
+  elapsedSeconds: number;
+  micEnabled: boolean;
+}
+
+export interface PartialLine {
+  source: "mic" | "system";
+  text: string;
+  lang: string;
+  start: number;
+}
+
+export interface MeetingStatePayload {
+  state: MeetingState;
+}
+
+export interface MeetingStartedPayload {
+  sessionId: string;
+}
+
+export interface MeetingEndedPayload {
+  sessionId: string;
+}

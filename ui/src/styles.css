@@ -916,3 +916,159 @@ select:focus {
     grid-row: auto;
   }
 }
+
+/* ---------- 实时面板 ---------- */
+
+.live {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  height: 100%;
+  padding: 28px 32px;
+  overflow: hidden;
+}
+
+.live-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.live-head h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+}
+
+.live-sub {
+  margin: 0;
+  max-width: 680px;
+  color: var(--grey);
+  line-height: 1.5;
+}
+
+.live-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--grey);
+  white-space: nowrap;
+}
+
+.live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--grey-soft);
+}
+
+.live-dot.on {
+  background: var(--green);
+  box-shadow: 0 0 0 4px rgba(34, 176, 125, 0.15);
+}
+
+.live-dot.paused {
+  background: var(--warn);
+}
+
+.live-clock {
+  color: var(--ink);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-banner {
+  margin: 0;
+}
+
+.live-controls {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.live-controls .ghost.off {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.live-body {
+  flex: 1;
+  min-height: 0;
+  padding: 18px 20px;
+  overflow: auto;
+  border-radius: calc(var(--radius) + 4px);
+  background: var(--dark);
+  box-shadow: 0 18px 40px rgba(20, 23, 35, 0.22);
+}
+
+.live-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: #8d93a8;
+  font-size: 14px;
+}
+
+.live-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.live-line {
+  display: grid;
+  grid-template-columns: 56px 58px 1fr;
+  gap: 10px;
+  align-items: baseline;
+  color: #e6e8f2;
+}
+
+.live-time {
+  color: #7f869c;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-tag {
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(79, 91, 213, 0.22);
+  color: #b9bffa;
+  font-size: 11px;
+  text-align: center;
+}
+
+.live-tag.me {
+  background: rgba(34, 176, 125, 0.18);
+  color: #8fe0be;
+}
+
+.live-line p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.live-line.partial p {
+  color: #b9bffa;
+}
+
+.live-caret {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 4px;
+  background: #8b94ff;
+  vertical-align: -2px;
+  animation: live-blink 1s steps(2, start) infinite;
+}
+
+@keyframes live-blink {
+  to {
+    visibility: hidden;
+  }
+}
