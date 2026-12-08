@@ -17,6 +17,8 @@ pub mod providers;
 pub mod record;
 pub mod session;
 pub mod settings;
+pub mod speakers;
+pub mod templates;
 pub mod translate;
 pub mod vad;
 

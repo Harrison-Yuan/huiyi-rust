@@ -5,6 +5,7 @@
 
 use crate::error::Result;
 use crate::session::{MeetingNotes, NoteItem, Session, TranscriptLine};
+use crate::speakers;
 use chrono::{DateTime, Local, Utc};
 use std::fs;
 use std::path::Path;
@@ -78,14 +79,6 @@ pub fn clock(seconds: f64) -> String {
     }
 }
 
-fn speaker_label(line: &TranscriptLine) -> &'static str {
-    if line.speaker == "me" {
-        "我"
-    } else {
-        "对方"
-    }
-}
-
 fn local_start(started_at: DateTime<Utc>) -> DateTime<Local> {
     started_at.with_timezone(&Local)
 }
@@ -130,6 +123,7 @@ pub fn markdown(session: &Session) -> String {
         out.push_str("\n\n");
     }
     out.push_str("## 逐字稿\n\n");
+    let labels = speakers::labels(session, Default::default());
     for line in &session.lines {
         let star = if line.starred == Some(true) {
             "★ "
@@ -139,7 +133,7 @@ pub fn markdown(session: &Session) -> String {
         out.push_str(&format!(
             "{star}**{} {}** {}  \n",
             at(session.started_at, line.t),
-            speaker_label(line),
+            labels.of(line),
             line.src
         ));
         if let Some(dst) = line.dst.as_deref().filter(|dst| !dst.is_empty()) {
@@ -302,11 +296,12 @@ pub fn text(session: &Session) -> String {
             out.push('\n');
         }
     }
+    let labels = speakers::labels(session, Default::default());
     for line in &session.lines {
         out.push_str(&format!(
             "{} {}: {}\n",
             clock(line.t),
-            speaker_label(line),
+            labels.of(line),
             line.src
         ));
         if let Some(dst) = line.dst.as_deref().filter(|dst| !dst.is_empty()) {
@@ -338,6 +333,7 @@ pub fn subtitles(session: &Session, format: ExportFormat, include_speaker: bool)
         .collect();
     let mut index = 0usize;
     let mut last_end = 0.0f64;
+    let labels = speakers::labels(session, Default::default());
     for (position, line) in lines.iter().enumerate() {
         let src = clean_cue(&line.src);
         let dst = clean_cue(line.dst.as_deref().unwrap_or(""));
@@ -360,7 +356,7 @@ pub fn subtitles(session: &Session, format: ExportFormat, include_speaker: bool)
             continue;
         }
         if include_speaker {
-            payload[0] = format!("{}: {}", speaker_label(line), payload[0]);
+            payload[0] = format!("{}: {}", labels.of(line), payload[0]);
         }
         let mut start = line.t.max(0.0);
         if start < last_end {

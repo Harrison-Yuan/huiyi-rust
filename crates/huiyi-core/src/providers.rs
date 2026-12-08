@@ -254,7 +254,10 @@ mod tests {
     #[test]
     fn ollama_server_url_gets_v1() {
         let preset = find_preset("ollama");
-        assert_eq!(preset.normalize_base_url("http://localhost:11434"), "http://localhost:11434/v1");
+        assert_eq!(
+            preset.normalize_base_url("http://localhost:11434"),
+            "http://localhost:11434/v1"
+        );
         assert_eq!(
             preset.normalize_base_url("http://localhost:11434/v1"),
             "http://localhost:11434/v1"

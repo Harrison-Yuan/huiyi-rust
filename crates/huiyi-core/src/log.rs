@@ -21,7 +21,11 @@ pub fn debug(message: impl AsRef<str>) {
             let _ = std::fs::remove_file(&file);
         }
     }
-    if let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
+    if let Ok(mut out) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+    {
         let _ = out.write_all(line.as_bytes());
     }
 }

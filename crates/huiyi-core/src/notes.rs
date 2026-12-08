@@ -1,70 +1,16 @@
-//! AI 会议纪要：按模板写摘要、议题、结论、待办与术语。
+//! AI 会议纪要：按模板写摘要、议题、分区、结论、待办与术语。
 //!
-//! 提示词约定参考 `huiyi/src/HuiYi.Core/Notes.cs`、`NoteTemplates.cs`；模型偶尔会多写
-//! 解释或 JSON 结尾带逗号，这里做宽松解析，解析失败就保留原文。
+//! 提示词约定参考 `huiyi/src/HuiYi.Core/Notes.cs`；模型偶尔会多写解释或 JSON 结尾带逗号，
+//! 这里做宽松解析，解析失败就保留原文。
 
 use crate::ai;
 use crate::error::{CoreError, Result};
-use crate::session::{MeetingNotes, TranscriptLine};
+use crate::session::{MeetingNotes, NoteSection, TranscriptLine};
 use crate::settings::AiProvider;
+use crate::templates::{NoteTemplate, TemplateStore};
 use chrono::Utc;
 use regex::Regex;
 use std::time::Duration;
-
-/// 一个纪要模板；模板中心后续再加自定义模板。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoteTemplate {
-    pub id: &'static str,
-    pub name: &'static str,
-    /// 写进提示词的关注点。
-    pub focus: &'static str,
-}
-
-pub const TEMPLATES: [NoteTemplate; 7] = [
-    NoteTemplate {
-        id: "general",
-        name: "通用会议",
-        focus: "摘要、按时间排列的议题、结论、待办、专有名词。",
-    },
-    NoteTemplate {
-        id: "weekly",
-        name: "项目周会",
-        focus: "按项目/议题总结进展、风险与阻塞、下周计划，待办要带负责人和时间。",
-    },
-    NoteTemplate {
-        id: "standup",
-        name: "每日站会",
-        focus: "每人昨天做了什么、今天做什么、遇到什么阻塞。",
-    },
-    NoteTemplate {
-        id: "review",
-        name: "需求/方案评审",
-        focus: "评审对象、关键结论、未达成一致的问题、需要补充的材料与待办。",
-    },
-    NoteTemplate {
-        id: "customer",
-        name: "客户拜访",
-        focus: "客户需求与痛点、我方承诺、商务信息、后续跟进事项。",
-    },
-    NoteTemplate {
-        id: "interview",
-        name: "面试",
-        focus: "候选人的经历与亮点、回答质量、风险点、是否进入下一轮。",
-    },
-    NoteTemplate {
-        id: "retro",
-        name: "复盘",
-        focus: "做得好、做得不好、根因、改进措施与负责人。",
-    },
-];
-
-pub fn template_by_id(id: &str) -> NoteTemplate {
-    TEMPLATES
-        .iter()
-        .find(|template| template.id == id)
-        .copied()
-        .unwrap_or(TEMPLATES[0])
-}
 
 /// 生成纪要需要的 AI 配置。
 #[derive(Clone, Debug)]
@@ -82,8 +28,13 @@ impl NotesConfig {
 const SYSTEM_PROMPT: &str = "\
 你是会议纪要助手。根据逐字稿写一份结构化会议纪要。\n\
 只输出 JSON 对象，不要解释，不要 Markdown 代码块。JSON 结构：\n\
-{\"title\":\"会议名称\",\"summary\":\"两三句话的摘要\",\"topics\":[{\"start\":秒数,\"title\":\"议题\",\"summary\":\"这一议题的结论\",\"points\":[\"要点\"]}],\"conclusions\":[{\"text\":\"结论\",\"t\":秒数}],\"todos\":[{\"text\":\"待办\",\"owner\":\"负责人\",\"due\":\"截止时间\",\"t\":秒数}],\"terms\":[{\"name\":\"专有名词\",\"note\":\"说明\",\"heard\":[\"可能被听成的写法\"]}]}\n\
-秒数是这一条在会议里出现的时间（逐字稿每行开头的 mm:ss 换算成秒）。没有的信息用空字符串或空数组，不要编造。";
+{\"title\":\"会议名称\",\"summary\":\"两三句话的摘要\",\"topics\":[{\"start\":秒数,\"title\":\"议题\",\"summary\":\"这一议题的结论\",\"points\":[\"要点\"]}],\"sections\":[{\"key\":\"模板里的 key\",\"items\":[{\"text\":\"一条内容\",\"owner\":\"负责人\",\"due\":\"截止时间\",\"t\":秒数}]}],\"conclusions\":[{\"text\":\"结论\",\"t\":秒数}],\"todos\":[{\"text\":\"待办\",\"owner\":\"负责人\",\"due\":\"截止时间\",\"t\":秒数}],\"terms\":[{\"name\":\"专有名词\",\"note\":\"说明\",\"heard\":[\"可能被听成的写法\"]}]}\n\
+规则：\n\
+- 模板列出的每个 key 都要出现在 sections 里；没有内容就写空数组。\n\
+- conclusions、todos 直接写在顶层，不要放进 sections。\n\
+- 没有启用议题或术语时不要输出对应字段。\n\
+- 秒数是这一条在会议里出现的时间；不确定可以省略。\n\
+- 没有的信息留空，不要编造。";
 
 /// 把逐字稿压成提示词；超长会议先截断，分块合并留到后续。
 fn transcript_text(lines: &[TranscriptLine], limit: usize) -> String {
@@ -109,11 +60,59 @@ fn transcript_text(lines: &[TranscriptLine], limit: usize) -> String {
     out
 }
 
+fn user_prompt(template: &NoteTemplate, language: &str, lines: &[TranscriptLine]) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("模板：{}\n", template.name));
+    if !template.description.is_empty() {
+        out.push_str(&format!("用途：{}\n", template.description));
+    }
+    out.push_str(&format!("写纪要的关注点：{}\n", template.focus));
+    out.push_str(&format!("纪要语言：{language}\n"));
+    out.push_str("分区：\n");
+    for section in &template.sections {
+        let mut notes = vec![section.style.clone()];
+        if section.owner {
+            notes.push("每条带负责人".into());
+        }
+        if section.due {
+            notes.push("每条带截止时间".into());
+        }
+        out.push_str(&format!(
+            "- {}（{}；{}）：{}\n",
+            section.key,
+            section.title,
+            notes.join("，"),
+            section.instruction
+        ));
+    }
+    if !template.topics {
+        out.push_str("- 不要输出 topics。\n");
+    }
+    if !template.terms {
+        out.push_str("- 不要输出 terms。\n");
+    }
+    out.push_str("\n逐字稿：\n");
+    out.push_str(&transcript_text(lines, 24_000));
+    out
+}
+
 /// 用 AI 生成纪要；调用方在后台线程里执行，避免阻塞界面。
 pub fn generate(
     config: &NotesConfig,
     lines: &[TranscriptLine],
     template_id: &str,
+    language: &str,
+) -> Result<MeetingNotes> {
+    let store = TemplateStore::open(crate::paths::paths().roaming.join("templates.json"));
+    let template = store.find(template_id);
+    generate_with(config, lines, &template, language)
+}
+
+/// 用指定模板生成纪要。
+pub fn generate_with(
+    config: &NotesConfig,
+    lines: &[TranscriptLine],
+    template: &NoteTemplate,
     language: &str,
 ) -> Result<MeetingNotes> {
     if !config.usable() {
@@ -122,29 +121,73 @@ pub fn generate(
     if lines.is_empty() {
         return Err(CoreError::Message("还没有逐字稿".into()));
     }
-    let template = template_by_id(template_id);
-    let user = format!(
-        "模板：{}\n关注：{}\n纪要语言：{}\n\n逐字稿：\n{}",
-        template.name,
-        template.focus,
-        language,
-        transcript_text(lines, 24_000)
-    );
     let raw = ai::chat(
         &config.provider,
         config.key.as_deref(),
         SYSTEM_PROMPT,
-        &user,
+        &user_prompt(template, language, lines),
         Duration::from_secs(120),
     )
     .map_err(CoreError::Message)?;
-    let mut notes =
+    let notes =
         parse(&raw).ok_or_else(|| CoreError::Message("AI 返回的纪要不是有效 JSON".into()))?;
-    notes.template_id = Some(template_id.to_string());
+    let mut notes = normalize(notes, template);
+    notes.template_id = Some(template.id.clone());
     notes.updated_at = Some(Utc::now());
     notes.covered = lines.len() as i32;
     notes.r#final = true;
     Ok(notes)
+}
+
+/// 按模板收拾 AI 的输出：分区顺序、标题、样式以模板为准，多余分区丢掉。
+pub fn normalize(mut notes: MeetingNotes, template: &NoteTemplate) -> MeetingNotes {
+    if !template.topics {
+        notes.topics.clear();
+    }
+    if !template.terms {
+        notes.terms.clear();
+    }
+    let parsed = notes.sections.take().unwrap_or_default();
+    let mut sections: Vec<NoteSection> = Vec::new();
+    for definition in &template.sections {
+        if definition.key == "conclusions" || definition.key == "todos" {
+            continue;
+        }
+        let items = parsed
+            .iter()
+            .find(|section| section.key == definition.key)
+            .map(|section| section.items.clone())
+            .unwrap_or_default();
+        if items.is_empty() {
+            continue;
+        }
+        sections.push(NoteSection {
+            key: definition.key.clone(),
+            title: definition.title.clone(),
+            style: if definition.style.is_empty() {
+                "dot".into()
+            } else {
+                definition.style.clone()
+            },
+            items,
+        });
+    }
+    notes.sections = if sections.is_empty() {
+        None
+    } else {
+        Some(sections)
+    };
+    for item in notes.conclusions.iter_mut().chain(notes.todos.iter_mut()) {
+        if item.support == 0 {
+            item.support = 1;
+        }
+    }
+    notes
+        .conclusions
+        .retain(|item| !item.text.trim().is_empty());
+    notes.todos.retain(|item| !item.text.trim().is_empty());
+    notes.terms.retain(|term| !term.name.trim().is_empty());
+    notes
 }
 
 /// 宽松解析：从第一对花括号开始，允许结尾多余逗号。
@@ -167,12 +210,7 @@ pub fn parse(raw: &str) -> Option<MeetingNotes> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn templates_fall_back_to_general() {
-        assert_eq!(template_by_id("weekly").id, "weekly");
-        assert_eq!(template_by_id("unknown").id, "general");
-    }
+    use crate::templates::builtin;
 
     #[test]
     fn parses_fenced_json_with_trailing_comma() {
@@ -214,5 +252,55 @@ mod tests {
         let text = transcript_text(&lines, 10_000);
         assert!(text.contains("[01:05] 对方: hello"));
         assert!(text.contains("[01:10] 我: 收到"));
+    }
+
+    #[test]
+    fn prompt_lists_every_section_of_the_template() {
+        let weekly = builtin()
+            .into_iter()
+            .find(|template| template.id == "weekly")
+            .unwrap();
+        let prompt = user_prompt(&weekly, "简体中文", &[]);
+        assert!(prompt.contains("progress（本周进展"));
+        assert!(prompt.contains("每条带负责人"));
+        assert!(prompt.contains("todos（待办事项；todo，每条带负责人，每条带截止时间）"));
+    }
+
+    #[test]
+    fn normalization_orders_sections_and_drops_unknown_ones() {
+        let weekly = builtin()
+            .into_iter()
+            .find(|template| template.id == "weekly")
+            .unwrap();
+        let notes = parse(
+            r#"{"summary":"s","sections":[
+                {"key":"unknown","items":[{"text":"丢掉","owner":"","due":"","support":0}]},
+                {"key":"risks","items":[{"text":"人手不足","owner":"我","due":"","support":2}]},
+                {"key":"progress","items":[{"text":"完成灰度","owner":"","due":"","support":0}]}
+            ],"todos":[{"text":"","owner":"","due":"","support":0}]}"#,
+        )
+        .unwrap();
+        let notes = normalize(notes, &weekly);
+        let sections = notes.sections.unwrap();
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].key, "progress");
+        assert_eq!(sections[0].title, "本周进展");
+        assert_eq!(sections[1].key, "risks");
+        assert_eq!(sections[1].style, "warn");
+        assert_eq!(sections[1].items[0].support, 2);
+        assert!(notes.todos.is_empty(), "空待办应当被丢掉");
+    }
+
+    #[test]
+    fn missing_ai_config_fails_before_any_request() {
+        let config = NotesConfig {
+            provider: AiProvider::default(),
+            key: None,
+        };
+        let template = builtin().remove(0);
+        let error = generate_with(&config, &[TranscriptLine::default()], &template, "简体中文")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("未配置"), "{error}");
     }
 }

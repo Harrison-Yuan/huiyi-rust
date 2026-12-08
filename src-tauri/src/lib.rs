@@ -11,9 +11,12 @@ use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
 use huiyi_core::record;
 use huiyi_core::session::{
-    MeetingNotes, NoteItem, NoteTerm, Session, SessionStore, SessionSummary, TranscriptLine,
+    MeetingNotes, NoteItem, NoteTerm, Session, SessionGroup, SessionStore, SessionSummary,
+    TranscriptLine,
 };
 use huiyi_core::settings::{AiProvider, AppSettings};
+use huiyi_core::speakers::{self, VoiceInfo};
+use huiyi_core::templates::{NoteTemplate, TemplateStore};
 use huiyi_core::translate::{AiConfig, Translator};
 use huiyi_platform::{
     KeychainStore, MicEvent, MicMonitor, Player, SystemAudioEvent, SystemAudioMonitor,
@@ -841,6 +844,161 @@ fn import_media(path: String, state: State<'_, AppState>) -> Result<SessionSumma
     Ok(SessionSummary::from(&session))
 }
 
+fn templates_file(state: &AppState) -> TemplateStore {
+    TemplateStore::open(state.paths.roaming.join("templates.json"))
+}
+
+#[tauri::command]
+fn list_templates(state: State<'_, AppState>) -> Vec<NoteTemplate> {
+    templates_file(&state).all()
+}
+
+/// 新增或更新用户的纪要模板；`id` 为空时由后端生成。
+#[tauri::command]
+fn save_template(
+    template: NoteTemplate,
+    state: State<'_, AppState>,
+) -> Result<NoteTemplate, String> {
+    templates_file(&state)
+        .upsert(template)
+        .map_err(|error| error.to_string())
+}
+
+/// 复制一个模板给自己改；内置模板保持只读。
+#[tauri::command]
+fn duplicate_template(
+    id: String,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<NoteTemplate, String> {
+    let store = templates_file(&state);
+    let source = store.find(&id);
+    let name = if name.trim().is_empty() {
+        format!("{}（我的）", source.name)
+    } else {
+        name
+    };
+    store
+        .upsert(source.copy_as_mine(&name))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn delete_template(id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    templates_file(&state)
+        .remove(&id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn list_groups(state: State<'_, AppState>) -> Result<Vec<SessionGroup>, String> {
+    let guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    Ok(guard.groups().to_vec())
+}
+
+#[tauri::command]
+fn create_group(name: String, state: State<'_, AppState>) -> Result<SessionGroup, String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard.create_group(&name).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn rename_group(id: String, name: String, state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard
+        .rename_group(&id, &name)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn delete_group(id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard.delete_group(&id).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn move_session_group(
+    id: String,
+    group_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard
+        .move_to_group(&id, group_id.as_deref())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn set_session_archived(
+    id: String,
+    archived: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard
+        .set_archived(&id, archived)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn search_sessions(
+    query: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SessionSummary>, String> {
+    let guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    Ok(guard.search(&query))
+}
+
+#[tauri::command]
+fn toggle_line_star(
+    id: String,
+    line_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<bool>, String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard
+        .toggle_line_star(&id, &line_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn rename_speaker(
+    id: String,
+    voice: i32,
+    name: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard
+        .rename_speaker(&id, voice, &name)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn session_voices(id: String, state: State<'_, AppState>) -> Result<Vec<VoiceInfo>, String> {
+    let guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    let session = guard.get(&id).ok_or_else(|| "找不到这场会议".to_string())?;
+    Ok(speakers::voices(session))
+}
+
+#[tauri::command]
+fn set_session_template(
+    id: String,
+    template_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard
+        .set_template(&id, &template_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn delete_session(id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    let mut guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    guard.delete_session(&id).map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     let path = &state.paths.roaming;
@@ -1067,6 +1225,22 @@ pub fn run() {
             reveal_path,
             pick_media_file,
             import_media,
+            list_templates,
+            save_template,
+            duplicate_template,
+            delete_template,
+            list_groups,
+            create_group,
+            rename_group,
+            delete_group,
+            move_session_group,
+            set_session_archived,
+            search_sessions,
+            toggle_line_star,
+            rename_speaker,
+            session_voices,
+            set_session_template,
+            delete_session,
             open_data_dir,
             create_demo_session,
         ])

@@ -27,7 +27,9 @@ impl Paths {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("HuiYi");
+            let base = dirs::data_dir()
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("HuiYi");
             Self {
                 logs: base.join("logs"),
                 roaming: base.clone(),
@@ -128,10 +130,16 @@ mod tests {
     #[test]
     fn data_dir_override_has_expected_layout() {
         let p = Paths::with_data_dir("/tmp/huiyi-test");
-        assert_eq!(p.settings_file(), PathBuf::from("/tmp/huiyi-test/settings.json"));
+        assert_eq!(
+            p.settings_file(),
+            PathBuf::from("/tmp/huiyi-test/settings.json")
+        );
         assert_eq!(p.sessions(), PathBuf::from("/tmp/huiyi-test/Sessions"));
         assert_eq!(p.models(), PathBuf::from("/tmp/huiyi-test/models"));
-        assert_eq!(p.debug_log(), PathBuf::from("/tmp/huiyi-test/logs/debug.log"));
+        assert_eq!(
+            p.debug_log(),
+            PathBuf::from("/tmp/huiyi-test/logs/debug.log")
+        );
     }
 
     #[test]

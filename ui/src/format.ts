@@ -31,11 +31,50 @@ export function formatDate(iso: string): string {
   });
 }
 
+/** 一行够长，能用来判断是谁在说：三个词或四个汉字。 */
+function substantive(text: string): boolean {
+  const words = text.split(/\s+/).filter((word) => /[a-zA-Z]/.test(word)).length;
+  if (words >= 3) return true;
+  return (text.match(/[\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length >= 4;
+}
+
+/** 声音编号（从 1 开始），与 Rust 侧 `speakers::voice_numbers` 一致。 */
+export function voiceNumbers(session: Session | null): Map<number, number> {
+  const counts = new Map<number, number>();
+  const firstSeen = new Map<number, number>();
+  const reached = new Map<number, number>();
+  session?.lines.forEach((line, index) => {
+    if (line.speaker !== "them" || line.voice == null) return;
+    if (!firstSeen.has(line.voice)) firstSeen.set(line.voice, index);
+    if (!substantive(line.src)) return;
+    const seen = (counts.get(line.voice) ?? 0) + 1;
+    counts.set(line.voice, seen);
+    if (seen === 2) reached.set(line.voice, index);
+  });
+  const named = session?.voiceNames ?? {};
+  firstSeen.forEach((index, voice) => {
+    if (!reached.has(voice) && (named[String(voice)] ?? "").trim()) {
+      reached.set(voice, index);
+    }
+  });
+  const ordered = [...reached.entries()].sort((a, b) => a[1] - b[1]);
+  return new Map(ordered.map(([voice], position) => [voice, position + 1]));
+}
+
 export function speakerLabel(line: TranscriptLine, session: Session | null): string {
   if (line.speaker === "me") return "你";
   if (line.voice == null) return "对方";
+  const numbers = voiceNumbers(session);
+  const number = numbers.get(line.voice);
+  if (number == null) return "对方";
+
   const key = String(line.voice);
-  const name = session?.voiceNames?.[key] ?? session?.voiceGuesses?.[key]?.name;
-  if (name && name.trim().length > 0) return name;
-  return `发言人 ${line.voice + 1}`;
+  const name =
+    (session?.voiceNames?.[key] ?? "").trim() ||
+    (session?.voiceGuesses?.[key]?.name ?? "").trim();
+  const mode = session?.speakerDisplay ?? "Name";
+  const numberLabel = `发言人 ${number}`;
+  if (mode === "NumberOnly") return numberLabel;
+  if (mode === "NameWithNumber") return name ? `${name}（${numberLabel}）` : numberLabel;
+  return name || numberLabel;
 }

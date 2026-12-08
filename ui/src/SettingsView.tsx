@@ -1,14 +1,17 @@
+import { useState } from "react";
 import type { ReactNode } from "react";
 import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  NoteTemplate,
   ProviderPreset,
 } from "./types";
 
 interface Props {
   settings: AppSettings;
   presets: ProviderPreset[];
+  templates: NoteTemplate[];
   providerDraft: AiProvider | null;
   keyInput: string;
   hasKey: boolean;
@@ -37,12 +40,16 @@ interface Props {
   onToggleMic: () => void;
   onToggleSystemAudio: () => void;
   onNewProvider: () => void;
+  onDuplicateTemplate: (id: string) => void;
+  onDeleteTemplate: (id: string) => void;
+  onSaveTemplate: (template: NoteTemplate) => void;
 }
 
 export function SettingsView(props: Props) {
   const { settings, providerDraft, presets } = props;
   const preset = presets.find((item) => item.id === providerDraft?.preset);
-  const modelOptions = props.models.length > 0 ? props.models : (preset?.models ?? []);
+  const modelOptions =
+    props.models.length > 0 ? props.models : (preset?.models ?? []);
 
   return (
     <div className="settings">
@@ -52,7 +59,11 @@ export function SettingsView(props: Props) {
           <p className="muted">设置保存在本机，密钥只写入 macOS Keychain。</p>
         </div>
         <div className="head-actions">
-          <button className="primary" onClick={props.onSave} disabled={!!props.busy}>
+          <button
+            className="primary"
+            onClick={props.onSave}
+            disabled={!!props.busy}
+          >
             保存设置
           </button>
         </div>
@@ -68,7 +79,9 @@ export function SettingsView(props: Props) {
           <Field label="界面语言">
             <select
               value={settings.uiLanguage}
-              onChange={(event) => props.onChange({ uiLanguage: event.target.value })}
+              onChange={(event) =>
+                props.onChange({ uiLanguage: event.target.value })
+              }
             >
               <option value="auto">跟随系统</option>
               <option value="zh-CN">简体中文</option>
@@ -82,7 +95,9 @@ export function SettingsView(props: Props) {
           <Field label="翻译成">
             <select
               value={settings.target}
-              onChange={(event) => props.onChange({ target: event.target.value })}
+              onChange={(event) =>
+                props.onChange({ target: event.target.value })
+              }
             >
               <option value="auto">跟随系统</option>
               <option value="zh-CN">简体中文</option>
@@ -118,6 +133,22 @@ export function SettingsView(props: Props) {
             </select>
           </Field>
 
+          <Field label="发言人显示">
+            <select
+              value={settings.speakerDisplay}
+              onChange={(event) =>
+                props.onChange({
+                  speakerDisplay: event.target
+                    .value as AppSettings["speakerDisplay"],
+                })
+              }
+            >
+              <option value="Name">姓名（没名字时用编号）</option>
+              <option value="NameWithNumber">姓名（发言人 1）</option>
+              <option value="NumberOnly">仅编号</option>
+            </select>
+          </Field>
+
           <Toggle
             label="同时听麦克风"
             hint="电脑声音和麦克风分开识别；会议室的讨论也会进入逐字稿。"
@@ -139,18 +170,26 @@ export function SettingsView(props: Props) {
               max={3650}
               value={settings.audioRetentionDays}
               onChange={(event) =>
-                props.onChange({ audioRetentionDays: Number(event.target.value) || 0 })
+                props.onChange({
+                  audioRetentionDays: Number(event.target.value) || 0,
+                })
               }
             />
-            <p className="hint">0 表示一直保留；超过天数的录音在启动时自动删除。</p>
+            <p className="hint">
+              0 表示一直保留；超过天数的录音在启动时自动删除。
+            </p>
           </Field>
 
           <Field label="识别模型">
             <select
               value={settings.asrModel}
-              onChange={(event) => props.onChange({ asrModel: event.target.value })}
+              onChange={(event) =>
+                props.onChange({ asrModel: event.target.value })
+              }
             >
-              <option value="sensevoice">SenseVoice（中/英/日/韩/粤，默认）</option>
+              <option value="sensevoice">
+                SenseVoice（中/英/日/韩/粤，默认）
+              </option>
               <option value="whisper-base">Whisper Base（多语轻量）</option>
               <option value="whisper-small">Whisper Small（多语高精度）</option>
             </select>
@@ -169,6 +208,57 @@ export function SettingsView(props: Props) {
             checked={settings.launchAtLogin}
             onChange={(value) => props.onChange({ launchAtLogin: value })}
           />
+        </section>
+
+        <section className="card">
+          <h2>纪要模板</h2>
+          <Field label="默认模板">
+            <select
+              value={settings.defaultTemplateId}
+              onChange={(event) =>
+                props.onChange({ defaultTemplateId: event.target.value })
+              }
+            >
+              {props.templates.map((template) => (
+                <option key={template.id} value={template.id}>
+                  {template.category} · {template.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <p className="hint">
+            会议结束时按这个模板生成纪要；单场会议也可以在记录页里换模板。
+          </p>
+
+          <div className="template-list">
+            {props.templates
+              .filter((template) => !template.builtIn)
+              .map((template) => (
+                <TemplateRow
+                  key={template.id}
+                  template={template}
+                  onSave={props.onSaveTemplate}
+                  onDelete={props.onDeleteTemplate}
+                />
+              ))}
+            {props.templates.every((template) => template.builtIn) && (
+              <p className="muted">还没有自己的模板。复制一个内置模板再改。</p>
+            )}
+          </div>
+
+          <div className="button-row">
+            <button
+              className="ghost"
+              onClick={() =>
+                props.onDuplicateTemplate(settings.defaultTemplateId)
+              }
+            >
+              复制当前模板为我的
+            </button>
+          </div>
+          <p className="hint">
+            自己的模板只保存关注点和分区要求；内置模板始终可用。
+          </p>
         </section>
 
         <section className="card ai-card">
@@ -214,7 +304,9 @@ export function SettingsView(props: Props) {
               <Field label="名称">
                 <input
                   value={providerDraft.name}
-                  onChange={(event) => props.onProviderChange({ name: event.target.value })}
+                  onChange={(event) =>
+                    props.onProviderChange({ name: event.target.value })
+                  }
                   placeholder="显示在界面上的名字"
                 />
               </Field>
@@ -233,7 +325,9 @@ export function SettingsView(props: Props) {
               <Field label="模型">
                 <input
                   value={providerDraft.model}
-                  onChange={(event) => props.onProviderChange({ model: event.target.value })}
+                  onChange={(event) =>
+                    props.onProviderChange({ model: event.target.value })
+                  }
                   list="huiyi-models"
                   placeholder={modelOptions[0] ?? "模型名"}
                   spellCheck={false}
@@ -250,7 +344,9 @@ export function SettingsView(props: Props) {
                   type="password"
                   value={props.keyInput}
                   onChange={(event) => props.onKeyInput(event.target.value)}
-                  placeholder={props.hasKey ? "已保存，输入新 key 可替换" : "粘贴 API Key"}
+                  placeholder={
+                    props.hasKey ? "已保存，输入新 key 可替换" : "粘贴 API Key"
+                  }
                   spellCheck={false}
                 />
               </Field>
@@ -261,7 +357,11 @@ export function SettingsView(props: Props) {
               )}
 
               <div className="button-row">
-                <button className="primary" onClick={props.onSaveKey} disabled={!!props.busy}>
+                <button
+                  className="primary"
+                  onClick={props.onSaveKey}
+                  disabled={!!props.busy}
+                >
                   保存密钥
                 </button>
                 <button
@@ -271,10 +371,18 @@ export function SettingsView(props: Props) {
                 >
                   删除密钥
                 </button>
-                <button className="ghost" onClick={props.onCheck} disabled={!!props.busy}>
+                <button
+                  className="ghost"
+                  onClick={props.onCheck}
+                  disabled={!!props.busy}
+                >
                   检查连接
                 </button>
-                <button className="ghost" onClick={props.onFetchModels} disabled={!!props.busy}>
+                <button
+                  className="ghost"
+                  onClick={props.onFetchModels}
+                  disabled={!!props.busy}
+                >
                   获取模型列表
                 </button>
               </div>
@@ -288,7 +396,8 @@ export function SettingsView(props: Props) {
         <section className="card">
           <h2>系统声音测试</h2>
           <p className="muted">
-            用 ScreenCaptureKit 读取电脑正在播放的声音，只计算电平，不保存、不上传。第一次使用需要在系统设置里允许「屏幕与系统录音」。
+            用 ScreenCaptureKit
+            读取电脑正在播放的声音，只计算电平，不保存、不上传。第一次使用需要在系统设置里允许「屏幕与系统录音」。
           </p>
           <div className={`level-track ${props.systemAudioOn ? "on" : ""}`}>
             <div
@@ -324,10 +433,15 @@ export function SettingsView(props: Props) {
             />
           </div>
           <div className="button-row">
-            <button className={props.micOn ? "ghost" : "primary"} onClick={props.onToggleMic}>
+            <button
+              className={props.micOn ? "ghost" : "primary"}
+              onClick={props.onToggleMic}
+            >
               {props.micOn ? "停止监听" : "开始监听"}
             </button>
-            <span className="muted">{props.micOn ? "正在读取麦克风" : "未开始"}</span>
+            <span className="muted">
+              {props.micOn ? "正在读取麦克风" : "未开始"}
+            </span>
           </div>
           {props.micError && <p className="error-text">{props.micError}</p>}
         </section>
@@ -350,6 +464,64 @@ export function SettingsView(props: Props) {
             打开数据目录
           </button>
         </section>
+      </div>
+    </div>
+  );
+}
+
+function TemplateRow({
+  template,
+  onSave,
+  onDelete,
+}: {
+  template: NoteTemplate;
+  onSave: (template: NoteTemplate) => void;
+  onDelete: (id: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(template.name);
+  const [focus, setFocus] = useState(template.focus);
+
+  if (!editing) {
+    return (
+      <div className="template-row">
+        <span className="template-name">{template.name}</span>
+        <span className="muted">{template.focus}</span>
+        <button className="ghost small" onClick={() => setEditing(true)}>
+          编辑
+        </button>
+        <button className="ghost small" onClick={() => onDelete(template.id)}>
+          删除
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="template-row editing">
+      <input
+        value={name}
+        onChange={(event) => setName(event.target.value)}
+        placeholder="模板名"
+      />
+      <textarea
+        value={focus}
+        onChange={(event) => setFocus(event.target.value)}
+        rows={2}
+        placeholder="写纪要时最关注什么"
+      />
+      <div className="button-row">
+        <button
+          className="primary small"
+          onClick={() => {
+            onSave({ ...template, name: name.trim() || template.name, focus });
+            setEditing(false);
+          }}
+        >
+          保存
+        </button>
+        <button className="ghost small" onClick={() => setEditing(false)}>
+          取消
+        </button>
       </div>
     </div>
   );

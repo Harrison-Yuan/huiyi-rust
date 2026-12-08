@@ -13,10 +13,12 @@ import type {
   MeetingStatePayload,
   MeetingStatus,
   MicPayload,
+  NoteTemplate,
   NotesReadyPayload,
   PartialLine,
   ProviderPreset,
   Session,
+  SessionGroup,
   SessionSummary,
   TranscriptLine,
 } from "./types";
@@ -59,6 +61,8 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [groups, setGroups] = useState<SessionGroup[]>([]);
+  const [templates, setTemplates] = useState<NoteTemplate[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -90,19 +94,30 @@ export function App() {
   useEffect(() => {
     void (async () => {
       try {
-        const [nextInfo, nextSettings, nextSessions, nextPresets, nextMeeting] =
-          await Promise.all([
-            api.appInfo(),
-            api.loadSettings(),
-            api.listSessions(),
-            api.providerPresets(),
-            api.meetingStatus(),
-          ]);
+        const [
+          nextInfo,
+          nextSettings,
+          nextSessions,
+          nextPresets,
+          nextMeeting,
+          nextTemplates,
+          nextGroups,
+        ] = await Promise.all([
+          api.appInfo(),
+          api.loadSettings(),
+          api.listSessions(),
+          api.providerPresets(),
+          api.meetingStatus(),
+          api.listTemplates(),
+          api.listGroups(),
+        ]);
         setInfo(nextInfo);
         setSettings(nextSettings);
         setSessions(nextSessions);
         setPresets(nextPresets);
         setMeeting(nextMeeting);
+        setTemplates(nextTemplates);
+        setGroups(nextGroups);
         setMeetingElapsed(nextMeeting.elapsedSeconds);
         if (nextMeeting.sessionId) {
           const live = await api.getSession(nextMeeting.sessionId);
@@ -381,6 +396,10 @@ export function App() {
     try {
       const list = await api.refreshSessions();
       setSessions(list);
+      api
+        .listGroups()
+        .then(setGroups)
+        .catch(() => {});
       const nextId =
         preferId ??
         (selectedId && list.some((item) => item.id === selectedId)
@@ -684,6 +703,44 @@ export function App() {
     api.revealPath(path).catch((reason) => setError(readError(reason)));
   };
 
+  const duplicateTemplate = async (id: string) => {
+    try {
+      const copy = await api.duplicateTemplate(id, "");
+      setTemplates(await api.listTemplates());
+      setSettings((previous) =>
+        previous ? { ...previous, defaultTemplateId: copy.id } : previous,
+      );
+      setMessage(`已创建模板「${copy.name}」，可以改名字和关注点`);
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const removeTemplate = async (id: string) => {
+    try {
+      await api.deleteTemplate(id);
+      setTemplates(await api.listTemplates());
+      setSettings((previous) =>
+        previous && previous.defaultTemplateId === id
+          ? { ...previous, defaultTemplateId: "general" }
+          : previous,
+      );
+      setMessage("模板已删除");
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const saveTemplate = async (template: NoteTemplate) => {
+    try {
+      const saved = await api.saveTemplate(template);
+      setTemplates(await api.listTemplates());
+      setMessage(`模板「${saved.name}」已保存`);
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
   const togglePlayLine = async (line: TranscriptLine) => {
     if (!session) return;
     if (playingLineId === line.id) {
@@ -790,6 +847,8 @@ export function App() {
         ) : view === "records" ? (
           <RecordsView
             sessions={sessions}
+            groups={groups}
+            templates={templates}
             selectedId={selectedId}
             session={session}
             loading={loading}
@@ -798,16 +857,21 @@ export function App() {
             playingLineId={playingLineId}
             onSelect={(id) => void selectSession(id)}
             onRefresh={() => void refresh()}
+            onReloadSession={() => {
+              if (selectedId) void selectSession(selectedId);
+            }}
             onCreateDemo={() => void createDemo()}
             onImport={() => void pickAndImport()}
             onExport={(format) => void exportSession(format)}
             onReveal={revealExport}
             onPlayLine={(line) => void togglePlayLine(line)}
+            onError={(message) => setError(message)}
           />
         ) : settings ? (
           <SettingsView
             settings={settings}
             presets={presets}
+            templates={templates}
             providerDraft={providerDraft}
             keyInput={keyInput}
             hasKey={hasKey}
@@ -836,6 +900,9 @@ export function App() {
             onToggleMic={() => void toggleMic()}
             onToggleSystemAudio={() => void toggleSystemAudio()}
             onNewProvider={newProviderFromDefault}
+            onDuplicateTemplate={(id) => void duplicateTemplate(id)}
+            onDeleteTemplate={(id) => void removeTemplate(id)}
+            onSaveTemplate={(template) => void saveTemplate(template)}
           />
         ) : null}
 

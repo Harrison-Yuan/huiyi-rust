@@ -169,6 +169,44 @@ export interface SessionSummary {
   hasNotes: boolean;
   hasAudio: boolean;
   durationSeconds: number;
+  starredCount: number;
+  groupId?: string | null;
+  archived: boolean;
+}
+
+export interface SessionGroup {
+  id: string;
+  name: string;
+}
+
+export interface TemplateSection {
+  key: string;
+  title: string;
+  instruction: string;
+  owner: boolean;
+  due: boolean;
+  style: string;
+}
+
+export interface NoteTemplate {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  focus: string;
+  topics: boolean;
+  fishbone: boolean;
+  terms: boolean;
+  sections: TemplateSection[];
+  builtIn: boolean;
+}
+
+export interface VoiceInfo {
+  voice: number;
+  number?: number | null;
+  name: string;
+  guess?: string | null;
+  lines: number;
 }
 
 export interface MicPayload {

@@ -245,7 +245,10 @@ impl AppSettings {
 
     /// 给界面用：不含密钥，只告诉它哪个服务已经存了密钥。
     pub fn provider_ids(&self) -> Vec<String> {
-        self.providers.iter().map(|provider| provider.id.clone()).collect()
+        self.providers
+            .iter()
+            .map(|provider| provider.id.clone())
+            .collect()
     }
 }
 

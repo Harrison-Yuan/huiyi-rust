@@ -46,7 +46,9 @@ mod iso8601 {
             S: Serializer,
         {
             match value {
-                Some(value) => serializer.serialize_some(&value.format("%Y-%m-%dT%H:%M:%SZ").to_string()),
+                Some(value) => {
+                    serializer.serialize_some(&value.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                }
                 None => serializer.serialize_none(),
             }
         }
@@ -57,7 +59,9 @@ mod iso8601 {
         {
             let text = Option::<String>::deserialize(deserializer)?;
             match text {
-                Some(text) => super::parse(&text).map(Some).map_err(serde::de::Error::custom),
+                Some(text) => super::parse(&text)
+                    .map(Some)
+                    .map_err(serde::de::Error::custom),
                 None => Ok(None),
             }
         }
@@ -154,7 +158,11 @@ pub struct Session {
     pub title: String,
     #[serde(with = "iso8601")]
     pub started_at: DateTime<Utc>,
-    #[serde(default, with = "iso8601::option", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "iso8601::option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub ended_at: Option<DateTime<Utc>>,
     pub lines: Vec<TranscriptLine>,
     pub has_audio: bool,
@@ -255,6 +263,66 @@ impl Session {
         let suffix = &uuid::Uuid::new_v4().simple().to_string()[..4];
         format!("{}-{suffix}", local.format("%Y%m%d-%H%M%S"))
     }
+
+    pub fn starred_count(&self) -> usize {
+        self.lines
+            .iter()
+            .filter(|line| line.starred == Some(true))
+            .count()
+    }
+
+    /// 搜索：标题、逐字稿（原文与译文）、纪要、我的笔记里出现都算命中。
+    pub fn matches(&self, query: &str) -> bool {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return true;
+        }
+        let hit = |text: &str| text.to_lowercase().contains(&needle);
+        if hit(&self.title) || hit(&self.display_title()) {
+            return true;
+        }
+        if self
+            .lines
+            .iter()
+            .any(|line| hit(&line.src) || line.dst.as_deref().map(hit).unwrap_or(false))
+        {
+            return true;
+        }
+        if self.user_notes.as_deref().map(hit).unwrap_or(false) {
+            return true;
+        }
+        let Some(notes) = &self.notes else {
+            return false;
+        };
+        if hit(&notes.summary)
+            || notes.title.as_deref().map(hit).unwrap_or(false)
+            || notes.topics.iter().any(|topic| {
+                hit(&topic.title)
+                    || hit(&topic.summary)
+                    || topic.points.iter().any(|point| hit(point))
+            })
+            || notes
+                .conclusions
+                .iter()
+                .chain(notes.todos.iter())
+                .any(|item| hit(&item.text))
+            || notes
+                .terms
+                .iter()
+                .any(|term| hit(&term.name) || hit(&term.note))
+        {
+            return true;
+        }
+        notes
+            .sections
+            .as_ref()
+            .map(|sections| {
+                sections.iter().any(|section| {
+                    hit(&section.title) || section.items.iter().any(|item| hit(&item.text))
+                })
+            })
+            .unwrap_or(false)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -271,7 +339,11 @@ pub struct MeetingNotes {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template_id: Option<String>,
     pub covered: i32,
-    #[serde(default, with = "iso8601::option", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        with = "iso8601::option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub updated_at: Option<DateTime<Utc>>,
     pub r#final: bool,
 }
@@ -395,6 +467,13 @@ pub struct SessionSummary {
     pub has_notes: bool,
     pub has_audio: bool,
     pub duration_seconds: f64,
+    /// 标星句数。
+    pub starred_count: usize,
+    /// 所在分组；未分组为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    /// 已归档的会议默认不在主列表显示，可以恢复。
+    pub archived: bool,
 }
 
 impl From<&Session> for SessionSummary {
@@ -409,14 +488,41 @@ impl From<&Session> for SessionSummary {
             has_notes: session.notes.is_some(),
             has_audio: session.has_audio,
             duration_seconds: session.duration_seconds(),
+            starred_count: session.starred_count(),
+            group_id: None,
+            archived: false,
         }
     }
+}
+
+/// 一个分组；分组名在同一台机器上唯一。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionGroup {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct OrganizationEntry {
+    group_id: Option<String>,
+    archived: bool,
+}
+
+/// 记录组织：分组与归档，存在会议库根目录的 `organization.json`。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+struct Organization {
+    groups: Vec<SessionGroup>,
+    sessions: HashMap<String, OrganizationEntry>,
 }
 
 /// 一个会议一个文件夹，下面放 session.json；读取失败只记日志，不影响其他会议。
 pub struct SessionStore {
     root: PathBuf,
     sessions: Vec<Session>,
+    organization: Organization,
 }
 
 impl SessionStore {
@@ -426,6 +532,7 @@ impl SessionStore {
         let mut store = Self {
             root,
             sessions: Vec::new(),
+            organization: Organization::default(),
         };
         store.reload()?;
         Ok(store)
@@ -448,11 +555,264 @@ impl SessionStore {
     }
 
     pub fn summaries(&self) -> Vec<SessionSummary> {
-        self.sessions.iter().map(SessionSummary::from).collect()
+        self.sessions
+            .iter()
+            .map(|session| {
+                let mut summary = SessionSummary::from(session);
+                summary.archived = self.is_archived(&session.id);
+                summary.group_id = self.group_of(&session.id);
+                summary
+            })
+            .collect()
+    }
+
+    /// 搜索会议；空查询返回全部。
+    pub fn search(&self, query: &str) -> Vec<SessionSummary> {
+        self.sessions
+            .iter()
+            .filter(|session| session.matches(query))
+            .map(|session| {
+                let mut summary = SessionSummary::from(session);
+                summary.archived = self.is_archived(&session.id);
+                summary.group_id = self.group_of(&session.id);
+                summary
+            })
+            .collect()
+    }
+
+    // ---- 分组与归档 ----
+
+    pub fn groups(&self) -> &[SessionGroup] {
+        &self.organization.groups
+    }
+
+    pub fn group_of(&self, session_id: &str) -> Option<String> {
+        self.organization
+            .sessions
+            .get(session_id)
+            .and_then(|entry| entry.group_id.clone())
+    }
+
+    pub fn is_archived(&self, session_id: &str) -> bool {
+        self.organization
+            .sessions
+            .get(session_id)
+            .map(|entry| entry.archived)
+            .unwrap_or(false)
+    }
+
+    pub fn create_group(&mut self, name: &str) -> Result<SessionGroup> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(crate::error::CoreError::Message("分组名不能为空".into()));
+        }
+        if self
+            .organization
+            .groups
+            .iter()
+            .any(|group| group.name.eq_ignore_ascii_case(name))
+        {
+            return Err(crate::error::CoreError::Message(format!(
+                "分组「{name}」已存在"
+            )));
+        }
+        let group = SessionGroup {
+            id: uuid::Uuid::new_v4().simple().to_string()[..10].to_string(),
+            name: name.to_string(),
+        };
+        self.organization.groups.push(group.clone());
+        self.save_organization()?;
+        Ok(group)
+    }
+
+    pub fn rename_group(&mut self, id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(crate::error::CoreError::Message("分组名不能为空".into()));
+        }
+        if self
+            .organization
+            .groups
+            .iter()
+            .any(|group| group.id != id && group.name.eq_ignore_ascii_case(name))
+        {
+            return Err(crate::error::CoreError::Message(format!(
+                "分组「{name}」已存在"
+            )));
+        }
+        let Some(group) = self
+            .organization
+            .groups
+            .iter_mut()
+            .find(|group| group.id == id)
+        else {
+            return Err(crate::error::CoreError::Message("找不到这个分组".into()));
+        };
+        group.name = name.to_string();
+        self.save_organization()
+    }
+
+    pub fn delete_group(&mut self, id: &str) -> Result<()> {
+        if self
+            .organization
+            .sessions
+            .values()
+            .any(|entry| entry.group_id.as_deref() == Some(id))
+        {
+            return Err(crate::error::CoreError::Message(
+                "分组里还有会议，先把它们移出去".into(),
+            ));
+        }
+        let before = self.organization.groups.len();
+        self.organization.groups.retain(|group| group.id != id);
+        if self.organization.groups.len() == before {
+            return Err(crate::error::CoreError::Message("找不到这个分组".into()));
+        }
+        self.save_organization()
+    }
+
+    /// 移动到分组；`group_id` 为 None 表示移出分组。
+    pub fn move_to_group(&mut self, session_id: &str, group_id: Option<&str>) -> Result<()> {
+        if self.get(session_id).is_none() {
+            return Err(crate::error::CoreError::Message("找不到这场会议".into()));
+        }
+        if let Some(id) = group_id {
+            if !self.organization.groups.iter().any(|group| group.id == id) {
+                return Err(crate::error::CoreError::Message("找不到这个分组".into()));
+            }
+        }
+        self.update_entry(session_id, |entry| {
+            entry.group_id = group_id.map(str::to_string);
+        });
+        self.save_organization()
+    }
+
+    pub fn set_archived(&mut self, session_id: &str, archived: bool) -> Result<()> {
+        if self.get(session_id).is_none() {
+            return Err(crate::error::CoreError::Message("找不到这场会议".into()));
+        }
+        self.update_entry(session_id, |entry| entry.archived = archived);
+        self.save_organization()
+    }
+
+    fn update_entry(&mut self, session_id: &str, change: impl FnOnce(&mut OrganizationEntry)) {
+        let entry = self
+            .organization
+            .sessions
+            .entry(session_id.to_string())
+            .or_default();
+        change(entry);
+        if entry.group_id.is_none() && !entry.archived {
+            self.organization.sessions.remove(session_id);
+        }
+    }
+
+    fn organization_file(&self) -> PathBuf {
+        self.root.join("organization.json")
+    }
+
+    fn read_organization(root: &Path) -> Organization {
+        let file = root.join("organization.json");
+        match fs::read_to_string(&file) {
+            Ok(text) => match serde_json::from_str::<Organization>(&text) {
+                Ok(organization) => organization,
+                Err(error) => {
+                    log::debug(format!("store: organization.json 无法解析 ({error})"));
+                    Organization::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Organization::default(),
+            Err(error) => {
+                log::debug(format!(
+                    "store: organization.json 读取失败 ({})",
+                    error.kind()
+                ));
+                Organization::default()
+            }
+        }
+    }
+
+    fn save_organization(&mut self) -> Result<()> {
+        // 会议文件夹没了的条目直接丢掉，避免 organization.json 越积越多。
+        let root = self.root.clone();
+        self.organization
+            .sessions
+            .retain(|id, _| root.join(safe_id(id)).is_dir());
+        let json = serde_json::to_string_pretty(&self.organization)?;
+        let temp = self.organization_file().with_extension("json.tmp");
+        fs::write(&temp, json)?;
+        fs::rename(temp, self.organization_file())?;
+        Ok(())
+    }
+
+    // ---- 单场会议的编辑 ----
+
+    /// 切换某一行的星标；返回切换后的状态，找不到会议或句子返回 None。
+    pub fn toggle_line_star(&mut self, session_id: &str, line_id: &str) -> Result<Option<bool>> {
+        let (snapshot, next) = {
+            let Some(session) = self.sessions.iter_mut().find(|item| item.id == session_id) else {
+                return Ok(None);
+            };
+            let Some(line) = session.lines.iter_mut().find(|line| line.id == line_id) else {
+                return Ok(None);
+            };
+            let next = line.starred != Some(true);
+            line.starred = if next { Some(true) } else { None };
+            (session.clone(), next)
+        };
+        self.save(&snapshot)?;
+        Ok(Some(next))
+    }
+
+    /// 给某个声音改名；`voice` 是逐字稿里的 `voice` 编号。
+    pub fn rename_speaker(&mut self, session_id: &str, voice: i32, name: &str) -> Result<()> {
+        let name = name.trim();
+        let snapshot = {
+            let Some(session) = self.sessions.iter_mut().find(|item| item.id == session_id) else {
+                return Err(crate::error::CoreError::Message("找不到这场会议".into()));
+            };
+            let names = session.voice_names.get_or_insert_with(HashMap::new);
+            if name.is_empty() {
+                names.remove(&voice.to_string());
+            } else {
+                names.insert(voice.to_string(), name.to_string());
+            }
+            session.clone()
+        };
+        self.save(&snapshot)?;
+        Ok(())
+    }
+
+    pub fn set_template(&mut self, session_id: &str, template_id: &str) -> Result<()> {
+        let snapshot = {
+            let Some(session) = self.sessions.iter_mut().find(|item| item.id == session_id) else {
+                return Err(crate::error::CoreError::Message("找不到这场会议".into()));
+            };
+            session.template_id = Some(template_id.to_string());
+            session.clone()
+        };
+        self.save(&snapshot)?;
+        Ok(())
+    }
+
+    /// 永久删除一场会议（文件夹、记录与组织信息）。
+    pub fn delete_session(&mut self, session_id: &str) -> Result<bool> {
+        let Some(index) = self.sessions.iter().position(|item| item.id == session_id) else {
+            return Ok(false);
+        };
+        let folder = self.folder(session_id);
+        if folder.is_dir() {
+            fs::remove_dir_all(&folder)?;
+        }
+        self.sessions.remove(index);
+        self.organization.sessions.remove(session_id);
+        self.save_organization()?;
+        Ok(true)
     }
 
     pub fn reload(&mut self) -> Result<()> {
         self.sessions.clear();
+        self.organization = Self::read_organization(&self.root);
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) => {
@@ -470,14 +830,17 @@ impl SessionStore {
             }
             match fs::read_to_string(&file)
                 .map_err(|error| error.to_string())
-                .and_then(|text| serde_json::from_str::<Session>(&text).map_err(|error| error.to_string()))
-            {
+                .and_then(|text| {
+                    serde_json::from_str::<Session>(&text).map_err(|error| error.to_string())
+                }) {
                 Ok(mut session) => {
                     if session.ended_at.is_none() {
                         session.ended_at = Some(match session.lines.last() {
-                            Some(line) => session.started_at
-                                + chrono::Duration::milliseconds((line.t * 1000.0) as i64)
-                                + chrono::Duration::seconds(5),
+                            Some(line) => {
+                                session.started_at
+                                    + chrono::Duration::milliseconds((line.t * 1000.0) as i64)
+                                    + chrono::Duration::seconds(5)
+                            }
                             None => session.started_at,
                         });
                     }
@@ -491,7 +854,8 @@ impl SessionStore {
                 }
             }
         }
-        self.sessions.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        self.sessions
+            .sort_by(|a, b| b.started_at.cmp(&a.started_at));
         Ok(())
     }
 
@@ -568,7 +932,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::open(dir.path()).unwrap();
         let older = Session::new("20261208-100000-aaaa", "旧会议", started());
-        let newer = Session::new("20261208-150000-bbbb", "新会议", started() + chrono::Duration::hours(1));
+        let newer = Session::new(
+            "20261208-150000-bbbb",
+            "新会议",
+            started() + chrono::Duration::hours(1),
+        );
         store.save(&older).unwrap();
         store.save(&newer).unwrap();
 
@@ -584,5 +952,132 @@ mod tests {
         let session: Session = serde_json::from_str(text).unwrap();
         assert!(session.ended_at.is_none());
         assert!(session.notes.is_none());
+    }
+
+    #[test]
+    fn groups_archive_and_search_survive_a_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path()).unwrap();
+        let mut session = Session::new("20261208-100000-aaaa", "产品评审", started());
+        session.lines = vec![
+            TranscriptLine {
+                id: "l1".into(),
+                t: 1.0,
+                src: "聊聊灰度发布".into(),
+                ..TranscriptLine::default()
+            },
+            TranscriptLine {
+                id: "l2".into(),
+                t: 2.0,
+                src: "下周三完成 canary".into(),
+                ..TranscriptLine::default()
+            },
+        ];
+        store.save(&session).unwrap();
+        store.reload().unwrap();
+
+        let group = store.create_group("  项目 A  ").unwrap();
+        assert_eq!(group.name, "项目 A");
+        assert!(store.create_group("项目 a").is_err(), "分组名要去重");
+
+        store.move_to_group(&session.id, Some(&group.id)).unwrap();
+        store.set_archived(&session.id, true).unwrap();
+        let summary = &store.summaries()[0];
+        assert_eq!(summary.group_id.as_deref(), Some(group.id.as_str()));
+        assert!(summary.archived);
+
+        // 分组里还有会议时不能删。
+        assert!(store.delete_group(&group.id).is_err());
+        store.set_archived(&session.id, false).unwrap();
+        store.move_to_group(&session.id, None).unwrap();
+        assert!(store.delete_group(&group.id).is_ok());
+
+        // 搜索标题、原文、译文。
+        assert_eq!(store.search("产品").len(), 1);
+        assert_eq!(store.search("canary").len(), 1);
+        assert_eq!(store.search("不存在的内容").len(), 0);
+        assert_eq!(store.search("  ").len(), 1);
+
+        // 重新打开后组织信息仍在。
+        let reopened = SessionStore::open(dir.path()).unwrap();
+        assert_eq!(reopened.groups().len(), 0);
+        assert_eq!(reopened.summaries()[0].line_count, 2);
+    }
+
+    #[test]
+    fn starring_lines_and_renaming_speakers_are_persisted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open(dir.path()).unwrap();
+        let mut session = Session::new("20261208-110000-bbbb", "周会", started());
+        session.lines = vec![TranscriptLine {
+            id: "line-1".into(),
+            t: 1.0,
+            voice: Some(2),
+            src: "先看进度".into(),
+            ..TranscriptLine::default()
+        }];
+        store.save(&session).unwrap();
+        store.reload().unwrap();
+
+        assert_eq!(
+            store.toggle_line_star(&session.id, "line-1").unwrap(),
+            Some(true)
+        );
+        assert_eq!(store.summaries()[0].starred_count, 1);
+        assert_eq!(
+            store.toggle_line_star(&session.id, "line-1").unwrap(),
+            Some(false)
+        );
+        assert_eq!(store.summaries()[0].starred_count, 0);
+        assert_eq!(
+            store.toggle_line_star(&session.id, "missing").unwrap(),
+            None
+        );
+
+        store.rename_speaker(&session.id, 2, " 何同学 ").unwrap();
+        store.set_template(&session.id, "weekly").unwrap();
+        let mut reopened = SessionStore::open(dir.path()).unwrap();
+        let stored = reopened.get(&session.id).unwrap();
+        assert_eq!(
+            stored
+                .voice_names
+                .as_ref()
+                .unwrap()
+                .get("2")
+                .map(String::as_str),
+            Some("何同学")
+        );
+        assert_eq!(stored.template_id.as_deref(), Some("weekly"));
+
+        assert!(reopened.delete_session(&session.id).unwrap());
+        assert!(reopened.get(&session.id).is_none());
+        assert!(!reopened.folder(&session.id).exists());
+    }
+
+    #[test]
+    fn speaker_names_are_used_by_matching_display_mode() {
+        use crate::speakers;
+        let mut session = Session::new("id", "会议", started());
+        session.lines = vec![
+            TranscriptLine {
+                id: "1".into(),
+                t: 0.0,
+                speaker: "them".into(),
+                voice: Some(0),
+                src: "我们先过一下这周的进度".into(),
+                ..TranscriptLine::default()
+            },
+            TranscriptLine {
+                id: "2".into(),
+                t: 1.0,
+                speaker: "them".into(),
+                voice: Some(0),
+                src: "这一项已经完成".into(),
+                ..TranscriptLine::default()
+            },
+        ];
+        session.voice_names = Some(HashMap::from([("0".into(), "小王".into())]));
+        let labels = speakers::labels(&session, Default::default());
+        assert_eq!(labels.of(&session.lines[0]), "小王");
     }
 }

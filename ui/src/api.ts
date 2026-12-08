@@ -6,10 +6,13 @@ import type {
   ExportResult,
   MeetingState,
   MeetingStatus,
+  NoteTemplate,
   PlaybackStatus,
   ProviderPreset,
   Session,
+  SessionGroup,
   SessionSummary,
+  VoiceInfo,
 } from "./types";
 
 export const api = {
@@ -48,4 +51,29 @@ export const api = {
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   pickMediaFile: () => invoke<string | null>("pick_media_file"),
   importMedia: (path: string) => invoke<SessionSummary>("import_media", { path }),
+  listTemplates: () => invoke<NoteTemplate[]>("list_templates"),
+  saveTemplate: (template: NoteTemplate) =>
+    invoke<NoteTemplate>("save_template", { template }),
+  duplicateTemplate: (id: string, name: string) =>
+    invoke<NoteTemplate>("duplicate_template", { id, name }),
+  deleteTemplate: (id: string) => invoke<boolean>("delete_template", { id }),
+  listGroups: () => invoke<SessionGroup[]>("list_groups"),
+  createGroup: (name: string) => invoke<SessionGroup>("create_group", { name }),
+  renameGroup: (id: string, name: string) =>
+    invoke<void>("rename_group", { id, name }),
+  deleteGroup: (id: string) => invoke<void>("delete_group", { id }),
+  moveSessionGroup: (id: string, groupId: string | null) =>
+    invoke<void>("move_session_group", { id, groupId }),
+  setSessionArchived: (id: string, archived: boolean) =>
+    invoke<void>("set_session_archived", { id, archived }),
+  searchSessions: (query: string) =>
+    invoke<SessionSummary[]>("search_sessions", { query }),
+  toggleLineStar: (id: string, lineId: string) =>
+    invoke<boolean | null>("toggle_line_star", { id, lineId }),
+  renameSpeaker: (id: string, voice: number, name: string) =>
+    invoke<void>("rename_speaker", { id, voice, name }),
+  sessionVoices: (id: string) => invoke<VoiceInfo[]>("session_voices", { id }),
+  setSessionTemplate: (id: string, templateId: string) =>
+    invoke<void>("set_session_template", { id, templateId }),
+  deleteSession: (id: string) => invoke<boolean>("delete_session", { id }),
 };

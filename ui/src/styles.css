@@ -1159,3 +1159,155 @@ select:focus {
   color: var(--grey);
 }
 
+/* 搜索、分组与标星 */
+
+.search-input {
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  font-size: 13px;
+}
+
+.filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.chip {
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--grey);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chip.on {
+  border-color: var(--indigo);
+  background: rgba(79, 91, 213, 0.1);
+  color: var(--indigo);
+}
+
+.chip.add {
+  border-style: dashed;
+}
+
+.group-add {
+  margin: 0 0 10px;
+}
+
+.group-add input {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.list-empty {
+  padding: 18px 4px;
+  font-size: 12px;
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 12px;
+}
+
+.detail-actions select {
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 12px;
+  max-width: 220px;
+}
+
+.ghost.small.danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.line-star {
+  border: none;
+  background: none;
+  padding: 0 2px;
+  font-size: 12px;
+  color: var(--grey-soft);
+  cursor: pointer;
+}
+
+.line-star.on {
+  color: var(--warn);
+}
+
+.voice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.voice-name {
+  flex: 1;
+  min-width: 120px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.template-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 12px;
+}
+
+.template-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+}
+
+.template-row .muted {
+  flex: 1;
+}
+
+.template-row.editing {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.template-row.editing input,
+.template-row.editing textarea {
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.template-name {
+  font-weight: 600;
+}
+
+
