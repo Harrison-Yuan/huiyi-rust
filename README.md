@@ -2,6 +2,8 @@
 
 会译的 Rust + Tauri 重写版，先以 macOS 为第一个目标平台。
 
+未完成任务与里程碑见 [docs/roadmap.md](docs/roadmap.md)。
+
 当前是第一个可运行切片：
 
 - Tauri 2 托盘应用与主窗口
@@ -9,7 +11,9 @@
 - 设置读写，未识别的字段会原样保留
 - macOS Keychain 保存 AI 服务密钥
 - OpenAI 兼容服务的连通性检查与模型列表
+- 离线识别命令行：模型下载与 SHA-256 校验、SenseVoice / Whisper 识别
 - 麦克风电平测试
+- ScreenCaptureKit 系统声音采集与电平测试（首次使用需要「屏幕与系统录音」权限）
 
 ## 技术栈
 
@@ -17,30 +21,58 @@
 - Tauri 2
 - React + TypeScript + Vite
 - `huiyi-core`：不依赖界面的领域层
-- `huiyi-platform`：macOS Keychain、麦克风采集
+- `huiyi-platform`：macOS Keychain、麦克风、ScreenCaptureKit
 
 ## 开发
 
 ```bash
 cd ui && npm install
-cd .. && cargo check
-cargo test
+cd .. && ./scripts/cargo-macos.sh check --workspace
+./scripts/cargo-macos.sh test --workspace
 npm --prefix ui run dev
 ```
 
 运行桌面应用：
 
 ```bash
-cargo run -p huiyi-rust
+./scripts/cargo-macos.sh run -p huiyi-rust
 ```
 
+不打开界面的离线识别（CLI）：
+
+```bash
+# 下载并校验模型（SenseVoice、Silero VAD、CAM++）
+./scripts/cargo-macos.sh run -p huiyi-cli -- models
+
+# 对 16 kHz 单声道 WAV 做识别；模型缺失时会自动先下载
+./scripts/cargo-macos.sh run -p huiyi-cli -- transcribe <wav>
+
+# 可选语言、线程数与 JSON 输出
+./scripts/cargo-macos.sh run -p huiyi-cli -- transcribe <wav> --language zh --threads 4 --json
+```
+
+模型文件落在 `~/Library/Application Support/HuiYi/models`（可用 `HUIYI_DATA` 改），
+每个文件下载后按固定 SHA-256 校验，通过后写 `.ok` 标记；默认优先国内镜像，
+加 `--official` 优先官方源。
+
+`scripts/cargo-macos.sh` 只是补上 ScreenCaptureKit Swift 桥接库需要的兼容库搜索路径；装有完整 Xcode 的机器也可以直接 `cargo`。
+
 首次运行会创建 `~/Library/Application Support/HuiYi`；设置可用 `HUIYI_DATA` 指向其他目录。
+
+不打开窗口，快速检查系统声音权限与电平：
+
+```bash
+./scripts/cargo-macos.sh run -p huiyi-rust -- --probe-system-audio
+```
+
+macOS 会弹窗要求允许「屏幕与系统录音」。开发时通常授权给终端或 IDE，授权后重启终端再试。
 
 ## 目录
 
 ```text
-crates/huiyi-core       领域模型、设置、会议记录、AI 客户端
-crates/huiyi-platform   平台服务（当前为 macOS Keychain 与麦克风）
+crates/huiyi-core       领域模型、设置、会议记录、AI 客户端、模型下载、识别、VAD、音频重采样
+crates/huiyi-platform   平台服务（macOS Keychain、麦克风、系统声音）
+crates/huiyi-cli        命令行（模型管理、离线识别）
 src-tauri               Tauri 应用、命令、托盘
 ui                      React 界面
 ```

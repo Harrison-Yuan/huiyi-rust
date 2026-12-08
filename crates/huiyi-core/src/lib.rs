@@ -1,14 +1,17 @@
 //! 会译的领域层：不依赖界面，macOS / Windows / Linux 都能编译与测试。
 
 pub mod ai;
+pub mod asr;
 pub mod audio;
 pub mod error;
 pub mod keys;
 pub mod log;
+pub mod models;
 pub mod paths;
 pub mod providers;
 pub mod session;
 pub mod settings;
+pub mod vad;
 
 pub const APP_NAME: &str = "会译";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -12,6 +12,8 @@ thiserror.workspace = true
 uuid.workspace = true
 dirs.workspace = true
 reqwest.workspace = true
+sha2.workspace = true
+sherpa-onnx = "2"
 
 [dev-dependencies]
 tempfile = "3"

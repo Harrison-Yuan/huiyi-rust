@@ -1,0 +1,480 @@
+# huiyi-rust 未完成任务
+
+> 参考实现：`../../huiyi`（C# / WPF / Android）。
+> 只借鉴行为、数据格式和算法，不照搬 WPF 界面。
+> 当前 Rust 版本以 macOS 为首发平台，Windows 后迁。
+
+## 当前已完成
+
+- Rust workspace：`huiyi-core`、`huiyi-platform`、`src-tauri`
+- Tauri 2 + React + TypeScript 可运行外壳，托盘与主窗口
+- `huiyi-core`
+  - 路径、日志
+  - `AppSettings` 读写，未知字段原样保留
+  - `Session` / `MeetingNotes` 等模型，`session.json` 字段与 Cicada 对齐
+  - `SessionStore` 读取、排序、保存、摘要
+  - AI 平台预设、请求体构造（无 `max_tokens`、按平台关闭 thinking）
+  - AI 连通性检查、模型列表
+  - 16 kHz 线性重采样、电平计算
+  - `models`：SenseVoice / Whisper Base / Whisper Small / Silero VAD / CAM++ 文件清单，
+    SHA-256 与大小校验、国内镜像优先、`.ok` 标记、断点重下
+  - `asr`：sherpa-onnx `OfflineRecognizer`，SenseVoice 与 Whisper、WAV 读取、任意采样率转 16 kHz
+  - `vad`：Silero VAD 包装（断句参数、片段队列）
+- `huiyi-platform`
+  - macOS Keychain 密钥存储
+  - 麦克风电平采集
+  - ScreenCaptureKit 系统声音采集、48 kHz → 16 kHz、电平输出
+- `huiyi-cli`
+  - `models`：下载并校验模型，`--check` 只检查
+  - `transcribe <wav>`：离线识别，支持 `--model`、`--language`、`--threads`、`--json`
+- Tauri 命令
+  - `app_info`、`load_settings`、`save_settings`
+  - `list_sessions`、`refresh_sessions`、`get_session`、`create_demo_session`
+  - `provider_presets`、`save_provider_key`、`has_provider_key`、`delete_provider_key`
+  - `check_provider`、`fetch_models`
+  - `start_mic_monitor`、`stop_mic_monitor`
+  - `start_system_audio_monitor`、`stop_system_audio_monitor`
+  - `open_data_dir`
+- React 界面
+  - 会议记录列表与详情、逐字稿和纪要展示
+  - 设置页：AI 服务、Keychain 密钥、连接检查、模型列表
+  - 麦克风电平测试、系统声音电平测试
+- 测试：21 个 Rust 单元测试通过
+- 开发脚本：`scripts/cargo-macos.sh`（补 Swift 桥接库与 `/usr/lib/swift` 运行时）
+
+验证命令：
+
+```bash
+./scripts/cargo-macos.sh test --workspace
+npm --prefix ui run build
+HUIYI_DATA=/tmp/huiyi-rust-dev ./scripts/cargo-macos.sh run -p huiyi-rust
+./scripts/cargo-macos.sh run -p huiyi-rust -- --probe-system-audio
+```
+
+---
+
+## 先做这三件事（P0）
+
+1. **离线识别链路** ✅
+   - 新增 `huiyi-core::models`：SenseVoice / Silero VAD / CAM++ 模型下载、SHA-256 校验、目录管理。
+   - 新增 `huiyi-core::asr`：`sherpa-onnx` Rust API，先用 `OfflineRecognizer` 跑通 WAV。
+   - 新增命令行入口 `huiyi-cli transcribe <wav>`，不依赖 Tauri 界面。
+
+2. **实时音频帧**
+   - 把 `MicMonitor` 从“只发电平”改成“16 kHz 单声道样本 + 电平”。
+   - 把 `SystemAudioMonitor` 的 `Samples` 真正接到消费端，而不是在 Tauri 里丢弃。
+   - `LinearResampler` 升级为多相 FIR，参考 `Capture.cs` 的 `Resampler`。
+
+3. **实时面板与实时保存**
+   - `huiyi-core::listen`：Silero VAD 切句、partial/final、双通道。
+   - `MeetingController` 等价物：开始/结束、逐字稿写入 `session.json`。
+   - React 实时面板：开始会议、暂停、麦克风开关、逐字稿、实时纪要占位。
+
+---
+
+## 参考实现映射
+
+- `../../huiyi/src/HuiYi.Core/Audio/Capture.cs` → `crates/huiyi-core/src/audio.rs`、`listen.rs`
+- `../../huiyi/src/HuiYi.Core/Speech/ListenEngine.cs` → `crates/huiyi-core/src/listen.rs`
+- `../../huiyi/src/HuiYi.Core/Speech/Recognizer.cs` → `crates/huiyi-core/src/asr.rs`
+- `../../huiyi/src/HuiYi.Core/Speech/ModelStore.cs` → `crates/huiyi-core/src/models.rs`
+- `../../huiyi/src/HuiYi.Core/Speech/MediaImport.cs` → `crates/huiyi-core/src/media_import.rs`
+- `../../huiyi/src/HuiYi.Core/Speech/RemoteAsr.cs` → `crates/huiyi-core/src/remote_asr.rs`
+- `../../huiyi/src/HuiYi.Core/MeetingController.cs` → `crates/huiyi-core/src/meeting.rs`
+- `../../huiyi/src/HuiYi.Core/Translator.cs` → `crates/huiyi-core/src/translate.rs`
+- `../../huiyi/src/HuiYi.Core/MachineTranslators.cs` → `crates/huiyi-core/src/translate/machine.rs`
+- `../../huiyi/src/HuiYi.Core/Notes.cs`、`NotesBatch.cs` → `crates/huiyi-core/src/notes/`
+- `../../huiyi/src/HuiYi.Core/Glossary.cs`、`HeardText.cs`、`Languages.cs` → `crates/huiyi-core/src/text/`
+- `../../huiyi/src/HuiYi.Core/Speakers.cs`、`Rediarizer.cs` → `crates/huiyi-core/src/speakers.rs`
+- `../../huiyi/src/HuiYi.Core/VoiceClone.cs`、`VoiceLibrary.cs` → `crates/huiyi-core/src/voice/`
+- `../../huiyi/src/HuiYi.Core/Sync/` → `crates/huiyi-core/src/sync/`
+- `../../huiyi/src/HuiYi.Core/TodoCenter.cs`、`WordExport.cs`、`SessionPackage.cs`、`SessionSearch.cs`、`SessionOrganization.cs` → 对应 `todo.rs`、`export/`、`session/`
+- `../../huiyi/src/HuiYi.Platform.Windows/Audio/WindowsCapture.cs` → `crates/huiyi-platform/src/mic.rs`、`system_audio.rs`
+- `../../huiyi/src/HuiYi.Platform.Windows/Speak/SpeakEngine.cs` → `crates/huiyi-platform/src/speak.rs`
+- `../../huiyi/src/HuiYi.Platform.Windows/Speak/MicRouting.cs` → `crates/huiyi-platform/src/mic_routing.rs`
+- `../../huiyi/src/HuiYi.Platform.Windows/MicUsers.cs` → `crates/huiyi-platform/src/meeting_apps.rs`
+- `../../huiyi/src/HuiYi.Platform.Windows/Speech/WindowsMediaImport.cs` → `crates/huiyi-platform/src/media.rs`
+- `../../huiyi/src/HuiYi.Platform.Windows/WindowsAudioArchive.cs` → `crates/huiyi-platform/src/audio_archive.rs`
+- `../../huiyi/src/HuiYi.Core/Speech/BilibiliAudio.cs`、`VideoDownload.cs` → `crates/huiyi-core/src/video/`
+
+UI 参考（只参考交互与信息结构）：
+
+- `../../huiyi/src/HuiYi/MainWindow.*`：会议记录
+- `../../huiyi/src/HuiYi/NotesWindow.*`：实时面板
+- `../../huiyi/src/HuiYi/SubtitleWindow.*`：悬浮字幕
+- `../../huiyi/src/HuiYi/SettingsWindow.*`：设置
+- `../../huiyi/src/HuiYi/SetupWindow.*`：首次引导
+- `../../huiyi/src/HuiYi/GlossaryWindow.*`、`TemplateWindow.*`、`SpeakersWindow.*`、`TodoCenterWindow.*`、`AskMeetingWindow.*`、`MediaImportWindow.*`、`PairingWindow.*`、`VoiceLibraryWindow.*`
+
+---
+
+## M1 离线识别链路（P0）✅
+
+目标：不打开 UI，用 WAV 文件跑通“模型下载 → VAD 切句 → SenseVoice 识别 → 输出文本”。
+
+- [x] `huiyi-core::models`
+  - [x] SenseVoice、Silero VAD、CAM++ 文件清单与 URL
+  - [x] SHA-256 / 文件大小校验，校验通过后写 `.ok`
+  - [x] 下载进度；失败换下一个源重试
+  - [x] 中国镜像回退（默认镜像优先，`--official` 切回官方）
+  - [x] `is_ready`、模型目录 API
+  - [x] Whisper Base / Small 文件清单
+- [x] `huiyi-core::asr`
+  - [x] `Recognizer`：`OfflineRecognizer`
+  - [x] SenseVoice 默认参数：16 kHz、`auto` 语言、ITN
+  - [x] Whisper Base / Small 可选（代码已接入，未用真实模型实测）
+  - [x] 识别结果：文本、语言、tokens、时间戳
+  - [x] 空音频/纯静音保护
+  - [x] WAV 读取与任意采样率转 16 kHz
+- [x] `huiyi-core::vad`
+  - [x] `Vad` 包装 Silero VAD
+  - [x] 最短语音、最长语音（12 秒）、尾部静音参数
+  - [x] 已切好片段的取出与清空
+- [x] CLI
+  - [x] `huiyi-cli models`
+  - [x] `huiyi-cli transcribe <wav>`
+  - [x] 输出 RTF、耗时、模型 id（`--json`）
+
+验收：
+
+- 用 `spike` 或任意中文/英文 WAV，`huiyi-cli transcribe` 能输出非空文本。
+- 断网时模型下载会给出明确错误，不崩溃。
+- `cargo test` 覆盖文件校验、空音频、语言归一化。
+
+验证记录（2026-12-08）：
+
+- 英文 TTS WAV 6.6 秒 → 原文完全正确，RTF 0.032；中文 7.9 秒 → 语言 `zh-CN`，RTF 0.033。
+- 0.005 秒静音 WAV → 输出「（没有识别到语音）」，不崩溃。
+- 文件不存在 → 退出码 1 并给出中文错误。
+- 31 个 Rust 单元测试通过（含新增 10 个）。
+
+---
+
+## M2 实时音频与 VAD（P0）
+
+目标：麦克风和系统声音都产出统一的 16 kHz 单声道帧；静音自动切句。
+
+- [ ] 统一音频事件
+  - [ ] `AudioFrame { source: Mic | System, samples: Vec<f32>, level: f32, t: f64 }`
+  - [ ] `AudioSource` trait：`start/stop`、回调、错误
+  - [ ] `SwitchableSource`、`SteadySource` 等价物
+- [ ] 麦克风
+  - [ ] `MicMonitor` 输出 16 kHz 样本
+  - [ ] 设备变化、权限拒绝、无设备
+- [ ] 系统声音
+  - [ ] `SystemAudioEvent::Samples` 接入管线
+  - [ ] 48 kHz / 44.1 kHz 自适应
+  - [ ] 排除自身进程声音
+- [ ] 重采样
+  - [ ] 用多相 FIR 替换线性重采样
+  - [ ] 连续跨块、无边界爆音
+  - [ ] 单元测试：长度、连续性、静音
+- [ ] VAD
+  - [ ] Silero VAD 实时输入
+  - [ ] 句子开始/结束事件
+  - [ ] 最长 12 秒强制切句
+  - [ ] 双通道独立 VAD
+
+验收：
+
+- 播放一段视频，系统声音通道能连续输出 16 kHz 帧。
+- 对着麦克风说话，麦克风通道能切出句子。
+- 电脑静音时不会不断产生空句子。
+- 设备切换（耳机插拔）后能重新打开。
+
+参考：`Capture.cs`、`ListenEngine.cs`。
+
+---
+
+## M3 实时听写与会话保存（P0）
+
+目标：点“开始会议”后，逐字稿实时出现，会议结束写入 `session.json`。
+
+- [ ] `huiyi-core::listen`
+  - [ ] VAD → 识别 → partial / final
+  - [ ] partial 每 ~600 ms 刷新
+  - [ ] 双通道并行识别，共享识别器
+  - [ ] 短句、长句、抢话
+  - [ ] 错误事件
+- [ ] `huiyi-core::meeting`
+  - [ ] `MeetingController` 状态机：Idle / Listening / Paused / Ending
+  - [ ] 开始/暂停/结束
+  - [ ] 追加 `TranscriptLine`
+  - [ ] `session.json` 防抖保存（最多每 2 秒）
+  - [ ] 会议 id 生成规则与 C# 一致
+- [ ] Tauri
+  - [ ] `start_meeting`、`pause_meeting`、`stop_meeting`
+  - [ ] 事件：`meeting-state`、`live-line`、`partial`、`meeting-ended`
+  - [ ] 关闭窗口不结束会议
+- [ ] React 实时面板
+  - [ ] 深色面板、开始会议、暂停、麦克风开关
+  - [ ] 原文/译文对照
+  - [ ] 发言人标签、时间
+  - [ ] 空状态、错误状态
+- [ ] 测试
+  - [ ] `session.json` golden fixture（用 C# 版真实记录做对照）
+  - [ ] 双通道、暂停、异常结束
+  - [ ] 保存频率与原子写入
+
+验收：
+
+- 一场 10 分钟的真实会议，结束后记录能在现有 Windows/Android/Cicada 中打开。
+- 关闭应用再打开，记录仍在。
+- 没有语音时不留下空会议。
+
+---
+
+## M4 翻译、AI 与纪要（P1）
+
+目标：字幕翻译、实时纪要、会后完整纪要。
+
+- [ ] `huiyi-core::translate`
+  - [ ] `TranslationService`
+  - [ ] `MachineTranslators`：TranSmart / 火山 / Google / Yandex / Bing
+  - [ ] `auto` 轮询、失败休息、最快优先
+  - [ ] 草稿翻译限频（最多 1 次/秒，单并发）
+  - [ ] `LooksTranslated` 安全检查
+- [ ] `huiyi-core::ai`
+  - [ ] `AiClient` 通用 chat
+  - [ ] 优先级门、平台间隔
+  - [ ] 内容放 system message
+  - [ ] 永不发送 `max_tokens`
+  - [ ] 按预设关闭 thinking
+  - [ ] 错误分类：key、网络、限流、模型
+- [ ] `huiyi-core::notes`
+  - [ ] 纪要模板 prompt
+  - [ ] 宽松 JSON 解析
+  - [ ] 议题、结论、待办、术语
+  - [ ] 会后完整版
+  - [ ] 实时纪要节流（约 45 秒）
+- [ ] UI
+  - [ ] 实时面板“纪要”标签
+  - [ ] 设置页 AI 服务完整表单
+  - [ ] 纪要渲染卡片
+
+验收：
+
+- 英文视频 → 中文字幕，延迟可接受。
+- AI key 无效时只提示，不阻塞字幕。
+- 纪要能识别结论和待办，且能跳回逐字稿时间点。
+
+---
+
+## M5 录音、导入、回放、导出（P1）
+
+- [ ] 本地录音
+  - [ ] 双通道 WAV 写入
+  - [ ] 会后混合为单声道
+  - [ ] AAC `.m4a` 归档
+  - [ ] 录音保留天数
+  - [ ] 录音目录不进同步
+- [ ] 点句回放
+  - [ ] `AVAudioPlayer` 播放/暂停/seek
+  - [ ] 点击逐字稿定位
+- [ ] 媒体导入
+  - [ ] AVFoundation 解码
+  - [ ] ffmpeg 兜底
+  - [ ] 进度、取消、失败提示
+  - [ ] B 站/视频链接（yt-dlp + ffmpeg）
+- [ ] 导出
+  - [ ] Markdown / TXT
+  - [ ] SRT / VTT
+  - [ ] Word `.docx`
+  - [ ] `.ics` 待办日历
+
+验收：
+
+- 导入 30 分钟 MP4，能生成记录并保留本地音频。
+- 点任意一句能从原声播放。
+- 导出的字幕能被播放器识别。
+
+参考：`MediaImport.cs`、`WindowsMediaImport.cs`、`WindowsAudioArchive.cs`、`WordExport.cs`、`SessionPackage.cs`。
+
+---
+
+## M6 发言人、词库、模板、搜索、待办（P1）
+
+- [ ] 声纹
+  - [ ] CAM++ embeddings
+  - [ ] 会中按声音分人
+  - [ ] 会后整场重新分人
+  - [ ] 跨会议声纹库
+- [ ] 发言人命名
+  - [ ] 用户改名
+  - [ ] AI 猜名 + 证据
+  - [ ] 显示模式：姓名 / 姓名（编号）/ 仅编号
+- [ ] 词库
+  - [ ] 术语、别名、误听写法
+  - [ ] 拼音近似匹配（pinyin 表）
+  - [ ] 繁简归一（t2s 表）
+  - [ ] AI 二次确认（可关）
+- [ ] 纪要模板
+  - [ ] 15 个内置模板
+  - [ ] 用户自定义
+  - [ ] 默认模板
+- [ ] 记录组织
+  - [ ] 搜索
+  - [ ] 分组
+  - [ ] 标星
+  - [ ] 删除/恢复
+- [ ] 待办中心
+  - [ ] 聚合行动项
+  - [ ] 勾选完成
+  - [ ] 导出日历
+
+验收：
+
+- 两人对话能分成两个发言人；改名后全文与纪要一致。
+- 词库能自动纠正听错的术语。
+- 模板切换后新会议按模板生成纪要。
+
+参考：`Speakers.cs`、`Rediarizer.cs`、`Glossary.cs`、`HeardText.cs`、`NoteTemplates.cs`、`SessionSearch.cs`、`SessionOrganization.cs`、`TodoCenter.cs`。
+
+---
+
+## M7 同声传译与语音（P1）
+
+- [ ] TTS
+  - [ ] macOS `AVSpeechSynthesizer` → PCM
+  - [ ] 按语言选声音
+  - [ ] 输出到指定设备
+- [ ] 同声传译
+  - [ ] 按住右 Option 说话
+  - [ ] 识别 → 翻译 → TTS
+  - [ ] 不朗读未翻译文本
+  - [ ] 监听播放防自回声
+- [ ] 虚拟麦克风
+  - [ ] BlackHole 2ch 检测
+  - [ ] 安装引导、SHA-256 校验
+  - [ ] 默认输入切换/恢复
+  - [ ] 无 BlackHole 时的降级提示
+- [ ] 音色
+  - [ ] 云端音色克隆
+  - [ ] 声音样本录制
+  - [ ] 声音库
+
+验收：
+
+- 按住右 Option 说中文，会议软件里能听到目标语言。
+- 翻译失败时不会把原文说进会议。
+- 关闭同传后默认麦克风恢复。
+
+参考：`SpeakEngine.cs`、`MicRouting.cs`、`VoiceClone.cs`、`VoiceLibrary.cs`。
+
+---
+
+## M8 同步、配对、更新、打包（P1/P2）
+
+- [ ] 云同步
+  - [ ] WebDAV
+  - [ ] S3（阿里云 OSS / 腾讯 COS / R2 / MinIO）
+  - [ ] AES-256-GCM 端到端加密
+  - [ ] 失败重试、状态展示
+- [ ] 配置配对
+  - [ ] 二维码生成
+  - [ ] 扫码/粘贴导入
+  - [ ] 密钥不导出
+- [ ] 更新
+  - [ ] Velopack macOS 更新
+  - [ ] 发现新版本提示
+  - [ ] 版本检查
+- [ ] 打包
+  - [ ] `.app` bundle
+  - [ ] `.icns` 图标
+  - [ ] Info.plist / entitlements
+  - [ ] Developer ID 签名 + 公证
+  - [ ] DMG / zip
+  - [ ] CI macOS job
+  - [ ] checksums
+
+验收：
+
+- 装好的 `.app` 能自动更新到下一版本。
+- 公证后的 DMG 在另一台 Mac 上直接打开。
+- 同步后的记录在 Windows/Android 能读。
+
+参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
+
+---
+
+## M9 macOS 窗口与系统集成（P0/P1）
+
+- [ ] 实时面板与悬浮字幕
+  - [ ] 无边框、透明、置顶
+  - [ ] 所有 Space 可见
+  - [ ] 全屏应用上方可见
+  - [ ] 点击不抢焦点（NSPanel 子类 + 非激活 style mask）
+  - [ ] `hidesOnDeactivate = false`
+- [ ] 防截屏
+  - [ ] `NSWindow.sharingType = .none`
+  - [ ] 在 Zoom / Meet / QuickTime 实测
+  - [ ] 设置项“在屏幕共享中显示”
+- [ ] 全局热键
+  - [ ] 右 Option 键
+  - [ ] Input Monitoring 权限
+  - [ ] Carbon 组合键兜底
+- [ ] 系统集成
+  - [ ] 单实例
+  - [ ] 登录启动（SMAppService）
+  - [ ] 会议应用检测（NSWorkspace + CoreAudio）
+  - [ ] 截图插图（screencapture / SCK）
+  - [ ] 菜单栏菜单
+  - [ ] 通知
+
+验收：
+
+- 面板出现时，会议软件仍能继续接收键盘输入。
+- 屏幕共享里看不到字幕窗口。
+- 第二次启动会唤起已运行实例，而不是开第二个。
+
+参考：`Native.cs`、`App.xaml.cs`、`SubtitleWindow.xaml.cs`、`NotesWindow.xaml.cs`、`ScreenSnipWindow.cs`、`MicUsers.cs`。
+
+---
+
+## M10 质量与收尾（P2）
+
+- [ ] 测试
+  - [ ] `session.json` golden fixture
+  - [ ] 设置 round-trip
+  - [ ] 模型校验
+  - [ ] 重采样连续性
+  - [ ] 实时管线暂停/恢复
+  - [ ] AI 请求体规则
+- [ ] 性能
+  - [ ] 1 小时会议内存/CPU
+  - [ ] 音频不经过 WebView IPC
+  - [ ] 识别线程与 UI 隔离
+- [ ] 权限引导
+  - [ ] 麦克风
+  - [ ] 屏幕与系统录音
+  - [ ] Input Monitoring
+  - [ ] 管理员安装 BlackHole
+- [ ] 文档
+  - [ ] README 功能表
+  - [ ] `docs/roadmap.md` 更新
+  - [ ] AGENTS.md（Rust 版硬规则）
+  - [ ] 参考实现映射
+
+---
+
+## 硬规则（必须一直成立）
+
+- API Key 只进 macOS Keychain，绝不进 settings、日志、导出。
+- 所有 AI 请求不发送 `max_tokens` / `max_completion_tokens`。
+- 所有 AI 请求按平台关闭 thinking。
+- 未翻译文本绝不朗读进会议。
+- 实时面板/悬浮字幕不抢焦点，默认不进屏幕共享。
+- `session.json` 保持与 Cicada / Windows / Android 兼容。
+- 调试日志不写逐字稿、译文、密钥。
+- 模型不打包，下载后按固定 SHA-256 校验。
+
+---
+
+## 建议的第一个 PR ✅
+
+- [x] `huiyi-core::models` + `huiyi-core::asr`
+- [x] `huiyi-cli transcribe <wav>`
+- [x] 3 个测试：模型文件校验、空音频、正常识别
+- [x] README 增加 CLI 用法
+
+做完这个 PR，再进入 M2 的实时音频。
