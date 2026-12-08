@@ -4,6 +4,8 @@
 
 use huiyi_core::asr::{read_wave_16k, Recognizer, SAMPLE_RATE};
 use huiyi_core::audio::{AudioFrame, AudioSource};
+use huiyi_core::export::{self, ExportFormat};
+use huiyi_core::import::{self, ImportOptions};
 use huiyi_core::listen::{ChannelListener, ListenEngine, ListenEvent, SpeechSegment};
 use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
@@ -12,7 +14,7 @@ use huiyi_core::session::SessionStore;
 use huiyi_core::translate::{Kind, Translator};
 use huiyi_core::vad::VadOptions;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
@@ -38,6 +40,8 @@ fn run(args: &[String]) -> Result<(), String> {
         "listen" => cmd_listen(&args[1..]),
         "meeting" => cmd_meeting(&args[1..]),
         "translate" => cmd_translate(&args[1..]),
+        "import" => cmd_import(&args[1..]),
+        "export" => cmd_export(&args[1..]),
         "vad" | "segments" => cmd_vad(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -64,8 +68,13 @@ fn print_usage() {
       模拟一场会议：VAD 断句 → SenseVoice 识别，打印逐字稿与实时草稿
   huiyi-cli meeting <wav> [--model <id>] [--language <code>] [--threads <n>]
                       [--official] [--no-download] [--translate]
-                      [--target <code>] [--engine <id>]
+                      [--target <code>] [--engine <id>] [--keep-audio]
       把 WAV 当成一场会议跑完整流程，并写入 session.json
+  huiyi-cli import <file> [--model <id>] [--language <code>] [--threads <n>]
+                      [--title <text>] [--no-audio]
+      导入音频/视频（mp3、mp4、m4a…），离线识别成一场会议记录
+  huiyi-cli export <id> [--format md|txt|srt|srt-source|vtt] [--out <path>]
+      导出会议记录；默认写到「下载」文件夹
   huiyi-cli translate <text> [--source <code>] [--target <code>] [--engine <id>]
       用免费机器翻译翻译一段文字；engine 为 auto 或 transmart/volcengine/google/yandex/bing
 
@@ -90,6 +99,11 @@ struct Options {
     check_only: bool,
     json: bool,
     translate: bool,
+    keep_audio: bool,
+    no_audio: bool,
+    format: String,
+    out: Option<String>,
+    title: Option<String>,
     positional: Vec<String>,
 }
 
@@ -107,6 +121,11 @@ impl Default for Options {
             check_only: false,
             json: false,
             translate: false,
+            keep_audio: false,
+            no_audio: false,
+            format: "md".into(),
+            out: None,
+            title: None,
             positional: Vec::new(),
         }
     }
@@ -146,6 +165,17 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--check" => options.check_only = true,
             "--json" => options.json = true,
             "--translate" => options.translate = true,
+            "--keep-audio" => options.keep_audio = true,
+            "--no-audio" => options.no_audio = true,
+            "--format" => {
+                options.format = iter.next().ok_or("--format 需要一个值")?.to_string();
+            }
+            "--out" | "--output" => {
+                options.out = Some(iter.next().ok_or("--out 需要一个值")?.to_string());
+            }
+            "--title" => {
+                options.title = Some(iter.next().ok_or("--title 需要一个值")?.to_string());
+            }
             other if other.starts_with('-') => return Err(format!("不认识的参数：{other}")),
             other => options.positional.push(other.to_string()),
         }
@@ -409,6 +439,7 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         MeetingOptions {
             dst_lang,
             translator,
+            keep_audio: options.keep_audio,
         },
     )
     .map_err(|error| error.to_string())?;
@@ -463,6 +494,101 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         None => println!("没有听到语音，未保存会议（{meeting_id}）"),
     }
     Ok(())
+}
+
+fn cmd_import(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let file = options
+        .positional
+        .first()
+        .ok_or("需要给出一个音频或视频文件路径")?;
+    let path = Path::new(file);
+    if !path.is_file() {
+        return Err(format!("找不到文件：{file}"));
+    }
+    let store = ModelStore::from_paths();
+    ensure_models(&store, &options)?;
+    let language = options.language.trim();
+    let import_options = ImportOptions {
+        model: options.model,
+        threads: options.threads,
+        language: if language.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(language.to_string())
+        },
+        keep_audio: !options.no_audio,
+        title: options.title.clone(),
+    };
+    let sessions =
+        SessionStore::open(paths::paths().sessions()).map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    let mut last_percent = u64::MAX;
+    let mut progress = |value: f64| {
+        let percent = (value * 100.0) as u64;
+        if percent != last_percent {
+            last_percent = percent;
+            eprint!("\r识别 {:>3}%", percent);
+            let _ = std::io::stderr().flush();
+        }
+    };
+    let session = import::import_with(&sessions, path, &import_options, &mut progress)
+        .map_err(|error| error.to_string())?;
+    eprintln!();
+    let folder = paths::paths().session_folder(&session.id);
+    println!(
+        "已导入会议 {}：{}\n{} 句逐字稿，时长 {:.1} 秒，用时 {:.2} 秒{}",
+        session.id,
+        folder.join("session.json").display(),
+        session.lines.len(),
+        session.duration_seconds(),
+        started.elapsed().as_secs_f64(),
+        if session.has_audio {
+            "，已保留本地音频"
+        } else {
+            ""
+        }
+    );
+    Ok(())
+}
+
+fn cmd_export(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let id = options
+        .positional
+        .first()
+        .ok_or("需要给出会议 id（Sessions 下的文件夹名）")?;
+    let store = SessionStore::open(paths::paths().sessions()).map_err(|error| error.to_string())?;
+    let session = store.get(id).ok_or_else(|| {
+        format!(
+            "找不到会议：{id}（看看 {} 下有哪些）",
+            paths::paths().sessions().display()
+        )
+    })?;
+    let format = ExportFormat::parse(&options.format).ok_or_else(|| {
+        format!(
+            "不认识的格式：{}（md/txt/srt/srt-source/vtt）",
+            options.format
+        )
+    })?;
+    let path = match options.out.as_deref() {
+        Some(out) => PathBuf::from(out),
+        None => default_export_path(session, format),
+    };
+    export::write(session, format, &path).map_err(|error| error.to_string())?;
+    println!("已导出 {}：{}", format.display_name(), path.display());
+    Ok(())
+}
+
+fn default_export_path(session: &huiyi_core::session::Session, format: ExportFormat) -> PathBuf {
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    dir.join(format!(
+        "{}.{}",
+        export::safe_file_name(&session.display_title()),
+        format.extension()
+    ))
 }
 
 fn cmd_translate(args: &[String]) -> Result<(), String> {

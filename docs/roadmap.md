@@ -297,33 +297,47 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
-## M5 录音、导入、回放、导出（P1）
+## M5 录音、导入、回放、导出（P1，主体完成）
 
-- [ ] 本地录音
-  - [ ] 双通道 WAV 写入
-  - [ ] 会后混合为单声道
-  - [ ] AAC `.m4a` 归档
-  - [ ] 录音保留天数
-  - [ ] 录音目录不进同步
-- [ ] 点句回放
-  - [ ] `AVAudioPlayer` 播放/暂停/seek
-  - [ ] 点击逐字稿定位
-- [ ] 媒体导入
-  - [ ] AVFoundation 解码
-  - [ ] ffmpeg 兜底
-  - [ ] 进度、取消、失败提示
+- [x] 本地录音（`huiyi-core::record`）
+  - [x] 双通道 WAV 写入（`recordings/<id>.wav` 与 `<id>-mic.wav`）
+  - [x] 会后混合为单声道（±0.98 限幅，避免两路同时大声削波）
+  - [x] AAC `.m4a` 归档（afconvert，其次 ffmpeg；都不可用时保留 `audio.wav`）
+  - [x] 录音保留天数（启动时清理，0 表示一直保留）
+  - [x] 录音目录不进同步（放在本机 `recordings` 与会议文件夹，M8 同步时排除 audio.*）
+  - [x] 录音设置页入口（开关与保留天数）
+- [x] 点句回放
+  - [x] 播放到句首位置（cpal 输出，16 kHz → 设备采样率重采样）
+  - [x] 点击逐字稿播放/停止
+  - [ ] 暂停/继续与进度条（播放器已支持 pause/resume/position，界面只接了播放与停止）
+  - [ ] m4a 预解码到缓存后再切句（目前首次点句整段解码）
+- [x] 媒体导入（`huiyi-core::import`）
+  - [x] ffmpeg 解码（装了就用，支持视频容器）
+  - [x] afconvert 兜底（macOS 自带，仅音视频里的音频轨）
+  - [x] 进度与失败提示（CLI 打印百分比，界面显示导入中）
+  - [x] 拖拽导入与「导入音视频」文件对话框
+  - [ ] 取消导入
   - [ ] B 站/视频链接（yt-dlp + ffmpeg）
-- [ ] 导出
-  - [ ] Markdown / TXT
-  - [ ] SRT / VTT
+- [x] 导出（`huiyi-core::export`）
+  - [x] Markdown / TXT（纪要、待办表、逐字稿、译文）
+  - [x] SRT / VTT（双语、原文；时间轴单调不重叠）
   - [ ] Word `.docx`
   - [ ] `.ics` 待办日历
 
 验收：
 
-- 导入 30 分钟 MP4，能生成记录并保留本地音频。
-- 点任意一句能从原声播放。
-- 导出的字幕能被播放器识别。
+- [x] 导入音频后生成记录并保留本地音频（7.9 秒 WAV → `audio.m4a` 50 KB）。
+- [ ] 导入 30 分钟 MP4（本机没装 ffmpeg；afconvert 不支持视频容器，需人工装 ffmpeg 验证）。
+- [ ] 点任意一句能从原声播放（需人工在图形界面验证）。
+- [x] 导出的字幕结构合法（编号递增、时间轴单调不重叠，有单测）。
+
+验证记录（2026-12-08）：
+
+- `huiyi-cli meeting /tmp/huiyi-zh.wav --keep-audio` → 会议文件夹多出 `audio.m4a`，`hasAudio: true`。
+- `huiyi-cli export <id> --format srt` → `1 / 00:00:00,070 --> 00:00:07,180 / 正文`；`--format md` → 标题、时间、逐字稿。
+- `huiyi-cli import /tmp/huiyi-zh.wav --title 导入的会议` → 1 句、时长 7.9 秒、识别用时 3.0 秒，音频归档为 `audio.m4a`。
+- 63 个 core 单测（M5 新增 16：WAV 往返、混音限幅、空通道删除、归档、m4a 解码回读、过期清理、Markdown/字幕/时钟/文件名、导入扩展名与错误）。
+- `cargo check --workspace`、`npm --prefix ui run build` 通过。
 
 参考：`MediaImport.cs`、`WindowsMediaImport.cs`、`WindowsAudioArchive.cs`、`WordExport.cs`、`SessionPackage.cs`。
 

@@ -1,14 +1,26 @@
-import type { Session, SessionSummary } from "./types";
-import { formatClock, formatDate, formatDuration, speakerLabel } from "./format";
+import type { Session, SessionSummary, TranscriptLine } from "./types";
+import {
+  formatClock,
+  formatDate,
+  formatDuration,
+  speakerLabel,
+} from "./format";
 
 interface Props {
   sessions: SessionSummary[];
   selectedId: string | null;
   session: Session | null;
   loading: boolean;
+  importing: boolean;
+  exportPath: string | null;
+  playingLineId: string | null;
   onSelect: (id: string) => void;
   onRefresh: () => void;
   onCreateDemo: () => void;
+  onImport: () => void;
+  onExport: (format: string) => void;
+  onReveal: (path: string) => void;
+  onPlayLine: (line: TranscriptLine) => void;
 }
 
 export function RecordsView({
@@ -16,9 +28,16 @@ export function RecordsView({
   selectedId,
   session,
   loading,
+  importing,
+  exportPath,
+  playingLineId,
   onSelect,
   onRefresh,
   onCreateDemo,
+  onImport,
+  onExport,
+  onReveal,
+  onPlayLine,
 }: Props) {
   return (
     <div className="records">
@@ -26,12 +45,17 @@ export function RecordsView({
         <div>
           <h1>会议记录</h1>
           <p className="muted">
-            {sessions.length > 0 ? `本机共 ${sessions.length} 场会议` : "本机还没有会议"}
+            {sessions.length > 0
+              ? `本机共 ${sessions.length} 场会议 · 也可以把音频/视频拖进窗口导入`
+              : "本机还没有会议 · 把音频/视频拖进窗口就能导入"}
           </p>
         </div>
         <div className="head-actions">
           <button className="ghost" onClick={onRefresh} disabled={loading}>
             刷新
+          </button>
+          <button className="ghost" onClick={onImport} disabled={importing}>
+            {importing ? "正在导入…" : "导入音视频"}
           </button>
           <button className="primary" onClick={onCreateDemo} disabled={loading}>
             导入示例会议
@@ -44,11 +68,16 @@ export function RecordsView({
           <div className="empty-mark">译</div>
           <h2>记录会出现在这里</h2>
           <p className="muted">
-            会译把每场会议存成一个文件夹，里面有逐字稿、纪要和本地录音。先用示例会议看看界面。
+            会译把每场会议存成一个文件夹，里面有逐字稿、纪要和本地录音。把音频或视频拖进窗口就能导入，也可以先用示例会议看看界面。
           </p>
-          <button className="primary" onClick={onCreateDemo}>
-            创建一场示例会议
-          </button>
+          <div className="button-row centered">
+            <button className="primary" onClick={onImport} disabled={importing}>
+              {importing ? "正在导入…" : "导入音视频"}
+            </button>
+            <button className="ghost" onClick={onCreateDemo}>
+              创建一场示例会议
+            </button>
+          </div>
         </section>
       ) : (
         <div className="records-body">
@@ -61,7 +90,8 @@ export function RecordsView({
               >
                 <span className="session-title">{item.displayTitle}</span>
                 <span className="session-meta">
-                  {formatDate(item.startedAt)} · {formatDuration(item.durationSeconds)}
+                  {formatDate(item.startedAt)} ·{" "}
+                  {formatDuration(item.durationSeconds)}
                 </span>
                 <span className="session-badges">
                   <span className="pill">{item.lineCount} 句</span>
@@ -75,10 +105,19 @@ export function RecordsView({
           <section className="session-detail">
             {!session ? (
               <div className="detail-placeholder">
-                <p className="muted">{loading ? "正在读取…" : "选择左边的一场会议"}</p>
+                <p className="muted">
+                  {loading ? "正在读取…" : "选择左边的一场会议"}
+                </p>
               </div>
             ) : (
-              <SessionDetail session={session} />
+              <SessionDetail
+                session={session}
+                exportPath={exportPath}
+                playingLineId={playingLineId}
+                onExport={onExport}
+                onReveal={onReveal}
+                onPlayLine={onPlayLine}
+              />
             )}
           </section>
         </div>
@@ -87,7 +126,21 @@ export function RecordsView({
   );
 }
 
-function SessionDetail({ session }: { session: Session }) {
+function SessionDetail({
+  session,
+  exportPath,
+  playingLineId,
+  onExport,
+  onReveal,
+  onPlayLine,
+}: {
+  session: Session;
+  exportPath: string | null;
+  playingLineId: string | null;
+  onExport: (format: string) => void;
+  onReveal: (path: string) => void;
+  onPlayLine: (line: TranscriptLine) => void;
+}) {
   const notes = session.notes;
   const conclusions = notes?.conclusions ?? [];
   const todos = notes?.todos ?? [];
@@ -108,6 +161,30 @@ function SessionDetail({ session }: { session: Session }) {
           {session.hasAudio && <span className="pill green">本地录音</span>}
         </div>
       </header>
+
+      <div className="export-row">
+        <button className="ghost small" onClick={() => onExport("md")}>
+          导出 Markdown
+        </button>
+        <button className="ghost small" onClick={() => onExport("txt")}>
+          纯文本
+        </button>
+        <button className="ghost small" onClick={() => onExport("srt")}>
+          双语字幕
+        </button>
+        <button className="ghost small" onClick={() => onExport("vtt")}>
+          WebVTT
+        </button>
+      </div>
+
+      {exportPath && (
+        <div className="export-note">
+          <span className="mono">{exportPath}</span>
+          <button className="ghost small" onClick={() => onReveal(exportPath)}>
+            在访达中显示
+          </button>
+        </div>
+      )}
 
       {notes ? (
         <article className="notes-card">
@@ -164,7 +241,9 @@ function SessionDetail({ session }: { session: Session }) {
       ) : (
         <article className="notes-card empty-note">
           <h3>还没有纪要</h3>
-          <p className="muted">这场会议只有逐字稿。纪要引擎会在下一阶段接入。</p>
+          <p className="muted">
+            这场会议只有逐字稿。在设置里配置 AI 服务后，结束会议会自动生成纪要。
+          </p>
         </article>
       )}
 
@@ -180,8 +259,19 @@ function SessionDetail({ session }: { session: Session }) {
             {session.lines.map((line) => (
               <li key={line.id} className={line.starred ? "starred" : ""}>
                 <div className="line-rail">
+                  {session.hasAudio ? (
+                    <button
+                      className={`line-play ${playingLineId === line.id ? "on" : ""}`}
+                      title="从这句开始播放"
+                      onClick={() => onPlayLine(line)}
+                    >
+                      {playingLineId === line.id ? "■" : "▶"}
+                    </button>
+                  ) : null}
                   <span className="clock">{formatClock(line.t)}</span>
-                  <span className={`speaker ${line.speaker === "me" ? "me" : ""}`}>
+                  <span
+                    className={`speaker ${line.speaker === "me" ? "me" : ""}`}
+                  >
                     {speakerLabel(line, session)}
                   </span>
                 </div>

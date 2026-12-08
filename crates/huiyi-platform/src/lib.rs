@@ -2,10 +2,12 @@
 
 pub mod keychain;
 pub mod mic;
+pub mod player;
 pub mod system_audio;
 
 pub use keychain::KeychainStore;
 pub use mic::{MicEvent, MicMonitor};
+pub use player::Player;
 pub use system_audio::{SystemAudioEvent, SystemAudioMonitor};
 
 pub const PLATFORM_NAME: &str = if cfg!(target_os = "macos") {

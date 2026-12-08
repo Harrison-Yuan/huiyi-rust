@@ -7,6 +7,7 @@ use crate::audio::{AudioFrame, AudioSource};
 use crate::error::Result;
 use crate::listen::{HeardLine, ListenEngine, ListenEvent};
 use crate::log;
+use crate::record::{self, Recorder};
 use crate::session::{Session, SessionStore, TranscriptLine};
 use crate::translate::{same_language, Job, JobKind, TranslationWorker, Translator};
 use chrono::Utc;
@@ -37,11 +38,13 @@ impl MeetingState {
     }
 }
 
-/// 启动会议需要的翻译配置。
+/// 启动会议需要的翻译与录音配置。
 pub struct MeetingOptions {
     pub dst_lang: String,
     /// 有翻译器时，正式句子写回译文，正在说的话按秒刷新草稿译文。
     pub translator: Option<Translator>,
+    /// 会后保留本地录音（两路 WAV，混成单声道后归档）。
+    pub keep_audio: bool,
 }
 
 impl MeetingOptions {
@@ -49,6 +52,7 @@ impl MeetingOptions {
         Self {
             dst_lang: dst_lang.into(),
             translator: None,
+            keep_audio: false,
         }
     }
 }
@@ -127,6 +131,8 @@ pub struct MeetingController {
     last_save: Instant,
     dst_lang: String,
     translator: Option<TranslationWorker>,
+    /// 本地录音；没有开启「保留录音」时为 None。
+    recorder: Option<Recorder>,
     last_partial: Option<LastPartial>,
     latest_partial_seq: u64,
     draft_in_flight: bool,
@@ -151,6 +157,17 @@ impl MeetingController {
         store.save(&session)?;
         log::debug(format!("meeting: 开始 {}", session.id));
         let translator = options.translator.map(TranslationWorker::start);
+        let recorder = if options.keep_audio {
+            match Recorder::create(&crate::paths::paths().recordings(), &session.id) {
+                Ok(recorder) => Some(recorder),
+                Err(error) => {
+                    log::debug(format!("meeting: 无法开始录音 ({error})"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
             store,
             listen,
@@ -163,6 +180,7 @@ impl MeetingController {
             last_save: Instant::now(),
             dst_lang: options.dst_lang,
             translator,
+            recorder,
             last_partial: None,
             latest_partial_seq: 0,
             draft_in_flight: false,
@@ -196,6 +214,9 @@ impl MeetingController {
     pub fn push(&mut self, frame: &AudioFrame) -> Vec<MeetingEvent> {
         if self.state != MeetingState::Listening {
             return Vec::new();
+        }
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.write(frame);
         }
         self.listen.push(frame);
         let mut events = self.collect_listen_events();
@@ -245,15 +266,32 @@ impl MeetingController {
         self.last_partial = None;
         self.paused_at = None;
         self.session.ended_at = Some(Utc::now());
+        // 关闭两路录音；没有声音的那一路已经在 finish 里删掉。
+        let recordings = match self.recorder.take() {
+            Some(mut recorder) => recorder.finish(),
+            None => Vec::new(),
+        };
 
         let saved = if self.session.lines.is_empty() {
             let folder = self.store.folder(&self.session.id);
             if let Err(error) = std::fs::remove_dir_all(&folder) {
                 log::debug(format!("meeting: 删除空会议失败 ({error})"));
             }
+            record::discard(&recordings);
             log::debug(format!("meeting: 空会议不保存 {}", self.session.id));
             None
         } else {
+            if !recordings.is_empty() {
+                match record::archive(&self.store.folder(&self.session.id), &recordings) {
+                    Ok(Some(audio)) => {
+                        self.session.has_audio = true;
+                        log::debug(format!("meeting: 录音已归档 {}", audio.display()));
+                    }
+                    Ok(None) => log::debug("meeting: 录音为空，未归档"),
+                    Err(error) => log::debug(format!("meeting: 归档录音失败 ({error})")),
+                }
+            }
+            record::discard(&recordings);
             self.store.save(&self.session)?;
             log::debug(format!("meeting: 结束 {}", self.session.id));
             Some(self.session.id.clone())

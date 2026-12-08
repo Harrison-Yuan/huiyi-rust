@@ -1078,3 +1078,84 @@ select:focus {
     visibility: hidden;
   }
 }
+
+/* 导出与点句回放 */
+
+.export-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+
+.export-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  padding: 8px 12px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+  color: var(--grey);
+  word-break: break-all;
+}
+
+.line-play {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--indigo);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.line-play:hover {
+  border-color: var(--indigo);
+}
+
+.line-play.on {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: #fff;
+}
+
+.button-row.centered {
+  justify-content: center;
+}
+
+/* 拖拽导入 */
+
+.drop-overlay {
+  position: absolute;
+  inset: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--indigo);
+  border-radius: 18px;
+  background: rgba(79, 91, 213, 0.08);
+  pointer-events: none;
+}
+
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  padding: 18px 26px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 12px 30px rgba(30, 34, 53, 0.14);
+}
+
+.drop-card span {
+  font-size: 12px;
+  color: var(--grey);
+}
+

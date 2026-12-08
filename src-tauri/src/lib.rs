@@ -1,19 +1,23 @@
 use chrono::{Duration, Utc};
 use huiyi_core::ai;
 use huiyi_core::audio::AudioFrame;
+use huiyi_core::export::{self, ExportFormat};
+use huiyi_core::import::{self, ImportOptions};
 use huiyi_core::keys::KeyStore;
 use huiyi_core::listen::{ListenEngine, SegmentEngine, SpeechSegment};
 use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions, MeetingState};
 use huiyi_core::models::{AsrModel, ModelStore};
 use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
+use huiyi_core::record;
 use huiyi_core::session::{
     MeetingNotes, NoteItem, NoteTerm, Session, SessionStore, SessionSummary, TranscriptLine,
 };
 use huiyi_core::settings::{AiProvider, AppSettings};
 use huiyi_core::translate::{AiConfig, Translator};
 use huiyi_platform::{
-    KeychainStore, MicEvent, MicMonitor, SystemAudioEvent, SystemAudioMonitor, PLATFORM_NAME,
+    KeychainStore, MicEvent, MicMonitor, Player, SystemAudioEvent, SystemAudioMonitor,
+    PLATFORM_NAME,
 };
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
@@ -31,6 +35,8 @@ pub struct AppState {
     pub meeting: Arc<Mutex<Option<MeetingController>>>,
     /// 只做 VAD 的收听：模型未下载时为 None，只保留电平功能。
     pub speech: Arc<Mutex<Option<SegmentEngine>>>,
+    /// 点句回放用；第一次播放时才打开输出设备。
+    pub player: Mutex<Option<Player>>,
 }
 
 impl AppState {
@@ -49,6 +55,11 @@ impl AppState {
             }
         };
         huiyi_core::log::debug("app: 启动 huiyi-rust");
+        // 超过保留天数的本地录音在启动时清掉，不阻塞界面。
+        let pruned = record::prune(&store, settings.audio_retention_days);
+        if pruned > 0 {
+            huiyi_core::log::debug(format!("record: 启动时清理了 {pruned} 条过期录音"));
+        }
         let speech = match SegmentEngine::create(&ModelStore::from_paths()) {
             Ok(engine) => Some(engine),
             Err(error) => {
@@ -65,6 +76,7 @@ impl AppState {
             system_audio: Mutex::new(None),
             meeting: Arc::new(Mutex::new(None)),
             speech: Arc::new(Mutex::new(speech)),
+            player: Mutex::new(None),
         }
     }
 }
@@ -198,10 +210,7 @@ fn emit_meeting_events(app: &AppHandle, events: Vec<MeetingEvent>) {
                 let _ = app.emit("live-line", line);
             }
             MeetingEvent::State(state) => {
-                let _ = app.emit(
-                    "meeting-state",
-                    MeetingStatePayload { state: state.id() },
-                );
+                let _ = app.emit("meeting-state", MeetingStatePayload { state: state.id() });
             }
         }
     }
@@ -263,10 +272,7 @@ fn list_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, Stri
 
 #[tauri::command]
 fn refresh_sessions(state: State<'_, AppState>) -> Result<Vec<SessionSummary>, String> {
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "会议库被占用".to_string())?;
+    let mut store = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
     store.reload().map_err(|error| error.to_string())?;
     Ok(store.summaries())
 }
@@ -287,7 +293,10 @@ fn provider_presets() -> Vec<ProviderPreset> {
 
 #[tauri::command]
 fn save_provider_key(id: String, key: String, state: State<'_, AppState>) -> Result<(), String> {
-    state.keys.save(&id, &key).map_err(|error| error.to_string())
+    state
+        .keys
+        .save(&id, &key)
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -327,7 +336,10 @@ async fn fetch_models(
 
 /// 需要时启动麦克风采集；会议与设置页共用同一个采集器。
 fn ensure_mic_monitor(app: &AppHandle, state: &AppState) -> Result<(), String> {
-    let mut mic = state.mic.lock().map_err(|_| "麦克风状态被占用".to_string())?;
+    let mut mic = state
+        .mic
+        .lock()
+        .map_err(|_| "麦克风状态被占用".to_string())?;
     if mic.is_some() {
         return Ok(());
     }
@@ -487,6 +499,7 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
         MeetingOptions {
             dst_lang,
             translator,
+            keep_audio: settings.keep_audio,
         },
     )
     .map_err(|error| error.to_string())?;
@@ -509,10 +522,7 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
         huiyi_core::log::debug(format!("meeting: 系统声音不可用 ({error})"));
     }
     let _ = app.emit("meeting-started", MeetingStartedPayload { session_id });
-    let _ = app.emit(
-        "meeting-state",
-        MeetingStatePayload { state: "listening" },
-    );
+    let _ = app.emit("meeting-state", MeetingStatePayload { state: "listening" });
     Ok(status)
 }
 
@@ -628,7 +638,8 @@ fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
     let _ = std::thread::Builder::new()
         .name("huiyi-notes".into())
         .spawn(move || {
-            let result = huiyi_core::notes::generate(&config, &session.lines, &template_id, &language);
+            let result =
+                huiyi_core::notes::generate(&config, &session.lines, &template_id, &language);
             let notes = match result {
                 Ok(notes) => notes,
                 Err(error) => {
@@ -654,6 +665,182 @@ fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
         });
 }
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackStatus {
+    playing: bool,
+    position_seconds: f64,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportResult {
+    path: String,
+    format: String,
+}
+
+/// 点逐字稿某一句，从本地录音的对应位置开始播放。
+/// m4a 第一次点要整段解码，放后台线程，避免界面卡一下。
+#[tauri::command(async)]
+fn play_session_line(
+    id: String,
+    t: f64,
+    state: State<'_, AppState>,
+) -> Result<PlaybackStatus, String> {
+    let folder = state.paths.session_folder(&id);
+    let audio = record::find_audio(&folder).ok_or_else(|| "这场会议没有本地录音".to_string())?;
+    let cache = state.paths.local.join("cache").join("audio");
+    let (samples, rate) = record::audio_pcm(&audio, &cache).map_err(|error| error.to_string())?;
+    let mut guard = state
+        .player
+        .lock()
+        .map_err(|_| "播放器被占用".to_string())?;
+    if guard.is_none() {
+        *guard = Some(Player::open()?);
+    }
+    let player = guard.as_ref().expect("播放器刚打开");
+    player.play(samples, rate, t)?;
+    Ok(PlaybackStatus {
+        playing: true,
+        position_seconds: t.max(0.0),
+    })
+}
+
+#[tauri::command]
+fn stop_playback(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(guard) = state.player.lock() {
+        if let Some(player) = guard.as_ref() {
+            player.stop();
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn playback_status(state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    let guard = state
+        .player
+        .lock()
+        .map_err(|_| "播放器被占用".to_string())?;
+    Ok(match guard.as_ref() {
+        Some(player) => PlaybackStatus {
+            playing: player.is_playing(),
+            position_seconds: player.position_seconds(),
+        },
+        None => PlaybackStatus {
+            playing: false,
+            position_seconds: 0.0,
+        },
+    })
+}
+
+/// 导出到「下载」文件夹，返回最终路径。
+#[tauri::command]
+fn export_session(
+    id: String,
+    format: String,
+    state: State<'_, AppState>,
+) -> Result<ExportResult, String> {
+    let format =
+        ExportFormat::parse(&format).ok_or_else(|| format!("不支持的导出格式：{format}"))?;
+    let guard = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
+    let session = guard.get(&id).ok_or_else(|| "找不到这场会议".to_string())?;
+    let dir = dirs::download_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| state.paths.roaming.clone());
+    let path = dir.join(format!(
+        "{}.{}",
+        export::safe_file_name(&session.display_title()),
+        format.extension()
+    ));
+    export::write(session, format, &path).map_err(|error| error.to_string())?;
+    Ok(ExportResult {
+        path: path.display().to_string(),
+        format: format.id().to_string(),
+    })
+}
+
+/// 在访达里显示刚导出的文件。
+#[tauri::command]
+fn reveal_path(path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = std::process::Command::new("explorer");
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut command = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    command.arg("-R").arg(&path);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let parent = std::path::Path::new(&path)
+            .parent()
+            .map(|parent| parent.to_path_buf())
+            .unwrap_or_else(|| path.clone().into());
+        command.arg(parent);
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// 用系统文件对话框挑一个音视频文件；取消时返回 None。
+#[tauri::command]
+fn pick_media_file() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"POSIX path of (choose file with prompt "选择音频或视频" of type {"public.audio", "public.movie"})"#;
+        let output = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            .map_err(|error| format!("无法打开文件对话框：{error}"))?;
+        if !output.status.success() {
+            // 用户按了取消。
+            return Ok(None);
+        }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return Ok(if path.is_empty() { None } else { Some(path) });
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("当前平台请把文件拖进窗口导入".into())
+}
+
+/// 导入音频/视频：解码 → VAD 断句 → 识别 → 写入会议库。可能要跑几十秒，放后台线程。
+#[tauri::command(async)]
+fn import_media(path: String, state: State<'_, AppState>) -> Result<SessionSummary, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let language = settings.asr_language.trim();
+    let options = ImportOptions {
+        model: AsrModel::parse(&settings.asr_model),
+        threads: 4,
+        language: if language.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(language.to_string())
+        },
+        keep_audio: true,
+        title: None,
+    };
+    // 导入可能持续很久，用独立的会议库实例，不占着界面用的那把锁。
+    let store = SessionStore::open(state.paths.sessions()).map_err(|error| error.to_string())?;
+    let session = import::import(&store, std::path::Path::new(&path), &options)
+        .map_err(|error| error.to_string())?;
+    huiyi_core::log::debug(format!(
+        "import: 完成 {}，{} 句",
+        session.id,
+        session.lines.len()
+    ));
+    if let Ok(mut store) = state.store.lock() {
+        let _ = store.reload();
+    }
+    Ok(SessionSummary::from(&session))
+}
+
 #[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     let path = &state.paths.roaming;
@@ -674,11 +861,7 @@ fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 fn create_demo_session(state: State<'_, AppState>) -> Result<SessionSummary, String> {
     let now = Utc::now();
-    let mut session = Session::new(
-        Session::new_live_id(now),
-        Session::default_title(now),
-        now,
-    );
+    let mut session = Session::new(Session::new_live_id(now), Session::default_title(now), now);
     session.ended_at = Some(now + Duration::minutes(32));
     session.has_audio = true;
     session.lines = vec![
@@ -699,7 +882,9 @@ fn create_demo_session(state: State<'_, AppState>) -> Result<SessionSummary, Str
             t: 9.0,
             speaker: "me".into(),
             src: "下周三之前完成灰度，周四全量。".into(),
-            dst: Some("We can finish the canary before next Wednesday and ship on Thursday.".into()),
+            dst: Some(
+                "We can finish the canary before next Wednesday and ship on Thursday.".into(),
+            ),
             src_lang: "zh-CN".into(),
             dst_lang: "en".into(),
             voice: Some(1),
@@ -752,10 +937,7 @@ fn create_demo_session(state: State<'_, AppState>) -> Result<SessionSummary, Str
         ..MeetingNotes::default()
     });
 
-    let mut store = state
-        .store
-        .lock()
-        .map_err(|_| "会议库被占用".to_string())?;
+    let mut store = state.store.lock().map_err(|_| "会议库被占用".to_string())?;
     store.save(&session).map_err(|error| error.to_string())?;
     store.reload().map_err(|error| error.to_string())?;
     Ok(SessionSummary::from(&session))
@@ -878,6 +1060,13 @@ pub fn run() {
             set_meeting_mic,
             meeting_status,
             stop_meeting,
+            play_session_line,
+            stop_playback,
+            playback_status,
+            export_session,
+            reveal_path,
+            pick_media_file,
+            import_media,
             open_data_dir,
             create_demo_session,
         ])

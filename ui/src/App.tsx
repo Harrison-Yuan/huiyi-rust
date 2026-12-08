@@ -23,6 +23,9 @@ import type {
 
 type View = "records" | "live" | "settings";
 
+const MEDIA_PATTERN =
+  /\.(wav|mp3|m4a|aac|flac|ogg|opus|wma|mp4|mov|mkv|webm|avi|wmv)$/i;
+
 function readError(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
@@ -78,6 +81,11 @@ export function App() {
   const [partials, setPartials] = useState<PartialLine[]>([]);
   const [meetingBusy, setMeetingBusy] = useState(false);
   const [meetingError, setMeetingError] = useState<string | null>(null);
+
+  const [importing, setImporting] = useState(false);
+  const [exportPath, setExportPath] = useState<string | null>(null);
+  const [playingLineId, setPlayingLineId] = useState<string | null>(null);
+  const [dropActive, setDropActive] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -291,6 +299,56 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [meeting.state]);
 
+  // 播完自动收起「正在播放」状态。
+  useEffect(() => {
+    if (!playingLineId) return;
+    const timer = window.setInterval(() => {
+      api
+        .playbackStatus()
+        .then((status) => {
+          if (!status.playing) setPlayingLineId(null);
+        })
+        .catch(() => {});
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [playingLineId]);
+
+  // 把音频/视频拖进窗口直接导入。
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((event) => {
+          const payload = event.payload;
+          if (payload.type === "enter" || payload.type === "over") {
+            setDropActive(true);
+          } else if (payload.type === "leave") {
+            setDropActive(false);
+          } else if (payload.type === "drop") {
+            setDropActive(false);
+            const path = payload.paths.find((item) => MEDIA_PATTERN.test(item));
+            if (!path) {
+              setError("拖进来的不是音频或视频文件");
+              return;
+            }
+            void importFile(path);
+          }
+        }),
+      )
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+    // importFile 只依赖稳定的 setter 和 api，不需要重新注册。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const patchSettings = (patch: Partial<AppSettings>) => {
     setSettings((previous) =>
       previous ? { ...previous, ...patch } : previous,
@@ -306,6 +364,8 @@ export function App() {
   const selectSession = async (id: string) => {
     setSelectedId(id);
     setSession(null);
+    setExportPath(null);
+    setPlayingLineId(null);
     setLoading(true);
     try {
       setSession(await api.getSession(id));
@@ -581,6 +641,65 @@ export function App() {
     api.openDataDir().catch((reason) => setError(readError(reason)));
   };
 
+  const importFile = async (path: string) => {
+    setImporting(true);
+    setMessage("正在导入，第一次会先加载模型…");
+    try {
+      const summary = await api.importMedia(path);
+      const list = await api.refreshSessions();
+      setSessions(list);
+      setSelectedId(summary.id);
+      setSession(await api.getSession(summary.id));
+      setExportPath(null);
+      setView("records");
+      setMessage(`已导入 ${summary.displayTitle}，共 ${summary.lineCount} 句`);
+    } catch (reason) {
+      setError(readError(reason));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const pickAndImport = async () => {
+    try {
+      const path = await api.pickMediaFile();
+      if (path) await importFile(path);
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const exportSession = async (format: string) => {
+    if (!session) return;
+    try {
+      const result = await api.exportSession(session.id, format);
+      setExportPath(result.path);
+      setMessage("已导出到下载文件夹");
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const revealExport = (path: string) => {
+    api.revealPath(path).catch((reason) => setError(readError(reason)));
+  };
+
+  const togglePlayLine = async (line: TranscriptLine) => {
+    if (!session) return;
+    if (playingLineId === line.id) {
+      await api.stopPlayback().catch(() => {});
+      setPlayingLineId(null);
+      return;
+    }
+    try {
+      await api.playSessionLine(session.id, line.t);
+      setPlayingLineId(line.id);
+    } catch (reason) {
+      setPlayingLineId(null);
+      setError(readError(reason));
+    }
+  };
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -674,9 +793,16 @@ export function App() {
             selectedId={selectedId}
             session={session}
             loading={loading}
+            importing={importing}
+            exportPath={exportPath}
+            playingLineId={playingLineId}
             onSelect={(id) => void selectSession(id)}
             onRefresh={() => void refresh()}
             onCreateDemo={() => void createDemo()}
+            onImport={() => void pickAndImport()}
+            onExport={(format) => void exportSession(format)}
+            onReveal={revealExport}
+            onPlayLine={(line) => void togglePlayLine(line)}
           />
         ) : settings ? (
           <SettingsView
@@ -717,6 +843,15 @@ export function App() {
           <div className="toast">
             <span>{message}</span>
             <button onClick={() => setMessage(null)}>×</button>
+          </div>
+        )}
+
+        {dropActive && (
+          <div className="drop-overlay">
+            <div className="drop-card">
+              <b>松手导入</b>
+              <span>音频或视频会在本机识别，不上传</span>
+            </div>
           </div>
         )}
       </main>

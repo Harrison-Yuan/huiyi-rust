@@ -16,6 +16,10 @@
 - 实时面板：开始/暂停/停止会议，两路逐字稿与实时草稿，结束后写入 `session.json`
 - 字幕翻译：AI 优先、免费机器翻译兜底，草稿与整句都能出译文
 - 会后纪要：结束后按模板生成标题、摘要、议题、结论、待办与术语
+- 本地录音：两路 WAV 会后混成单声道、压成 `audio.m4a`，可设保留天数
+- 逐字稿点句回放：从任意一句的原声位置开始播
+- 导入音频/视频：拖进窗口或点「导入音视频」，解码后离线识别成会议记录
+- 导出 Markdown / TXT / 双语 SRT / WebVTT 字幕
 - 麦克风电平测试
 - ScreenCaptureKit 系统声音采集与电平测试（首次使用需要「屏幕与系统录音」权限）
 
@@ -66,9 +70,21 @@ npm --prefix ui run dev
 # 会议同时出译文（草稿与整句都会翻），译文写入 session.json 的 dst 字段
 ./scripts/cargo-macos.sh run -p huiyi-cli -- meeting <wav> --translate --target zh-CN
 
+# 会议同时保留本地录音，会后归档为会话文件夹里的 audio.m4a
+./scripts/cargo-macos.sh run -p huiyi-cli -- meeting <wav> --keep-audio
+
+# 导入音频/视频，解码 → VAD 断句 → 识别，生成一条会议记录
+./scripts/cargo-macos.sh run -p huiyi-cli -- import <file> --title 产品评审
+
+# 导出会议记录（md/txt/srt/srt-source/vtt），默认写到「下载」文件夹
+./scripts/cargo-macos.sh run -p huiyi-cli -- export <会议 id> --format srt --out /tmp/会议.srt
+
 # 单独翻译一句话；--engine 可选 auto/ai/volcengine/yandex/transmart/google/bing
 ./scripts/cargo-macos.sh run -p huiyi-cli -- translate "Hello, this is a test." --source en --target zh-CN
 ```
+
+导入依赖解码器：装了 `ffmpeg` 可以读视频容器；没有时用 macOS 自带的 `afconvert`（只读音频轨）。
+会后归档同理：优先 `afconvert` 压 AAC，失败时保留 `audio.wav`。
 
 模型文件落在 `~/Library/Application Support/HuiYi/models`（可用 `HUIYI_DATA` 改），
 每个文件下载后按固定 SHA-256 校验，通过后写 `.ok` 标记；默认优先国内镜像，
@@ -89,9 +105,9 @@ macOS 会弹窗要求允许「屏幕与系统录音」。开发时通常授权�
 ## 目录
 
 ```text
-crates/huiyi-core       领域模型、设置、会议记录、AI 客户端、音频帧与重采样、模型下载、识别、VAD、实时听写、翻译、纪要
-crates/huiyi-platform   平台服务（macOS Keychain、麦克风、系统声音）
-crates/huiyi-cli        命令行（模型管理、离线识别、VAD 断句、会议模拟、翻译）
+crates/huiyi-core       领域模型、设置、会议记录、AI 客户端、音频帧与重采样、模型下载、识别、VAD、实时听写、翻译、纪要、录音、导入、导出
+crates/huiyi-platform   平台服务（macOS Keychain、麦克风、系统声音、音频播放）
+crates/huiyi-cli        命令行（模型管理、离线识别、VAD 断句、会议模拟、翻译、导入、导出）
 src-tauri               Tauri 应用、命令、托盘
 ui                      React 界面
 ```

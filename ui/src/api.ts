@@ -3,8 +3,10 @@ import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  ExportResult,
   MeetingState,
   MeetingStatus,
+  PlaybackStatus,
   ProviderPreset,
   Session,
   SessionSummary,
@@ -37,4 +39,13 @@ export const api = {
     invoke<boolean>("set_meeting_mic", { enabled }),
   meetingStatus: () => invoke<MeetingStatus>("meeting_status"),
   stopMeeting: () => invoke<string | null>("stop_meeting"),
+  playSessionLine: (id: string, t: number) =>
+    invoke<PlaybackStatus>("play_session_line", { id, t }),
+  stopPlayback: () => invoke<void>("stop_playback"),
+  playbackStatus: () => invoke<PlaybackStatus>("playback_status"),
+  exportSession: (id: string, format: string) =>
+    invoke<ExportResult>("export_session", { id, format }),
+  revealPath: (path: string) => invoke<void>("reveal_path", { path }),
+  pickMediaFile: () => invoke<string | null>("pick_media_file"),
+  importMedia: (path: string) => invoke<SessionSummary>("import_media", { path }),
 };

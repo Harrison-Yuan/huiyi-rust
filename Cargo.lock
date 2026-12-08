@@ -1604,6 +1604,7 @@ checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 name = "huiyi-cli"
 version = "0.1.0"
 dependencies = [
+ "dirs 6.0.0",
  "huiyi-core",
  "serde_json",
 ]
@@ -1640,6 +1641,7 @@ name = "huiyi-rust"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "dirs 6.0.0",
  "huiyi-core",
  "huiyi-platform",
  "serde",

@@ -208,3 +208,13 @@ export interface MeetingEndedPayload {
 export interface NotesReadyPayload {
   sessionId: string;
 }
+
+export interface PlaybackStatus {
+  playing: boolean;
+  positionSeconds: number;
+}
+
+export interface ExportResult {
+  path: string;
+  format: string;
+}

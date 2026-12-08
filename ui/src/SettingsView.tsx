@@ -125,6 +125,26 @@ export function SettingsView(props: Props) {
             onChange={(value) => props.onChange({ listenMic: value })}
           />
 
+          <Toggle
+            label="保留本地录音"
+            hint="开会时把两路声音写到本机，会后能点句回放；录音只留在这台电脑上。"
+            checked={settings.keepAudio}
+            onChange={(value) => props.onChange({ keepAudio: value })}
+          />
+
+          <Field label="录音保留天数">
+            <input
+              type="number"
+              min={0}
+              max={3650}
+              value={settings.audioRetentionDays}
+              onChange={(event) =>
+                props.onChange({ audioRetentionDays: Number(event.target.value) || 0 })
+              }
+            />
+            <p className="hint">0 表示一直保留；超过天数的录音在启动时自动删除。</p>
+          </Field>
+
           <Field label="识别模型">
             <select
               value={settings.asrModel}
