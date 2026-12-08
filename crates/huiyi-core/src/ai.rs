@@ -114,6 +114,77 @@ pub async fn list_models(provider: &AiProvider, key: Option<&str>) -> Result<Vec
     Ok(models)
 }
 
+/// 配置齐全（有地址、模型，且有密钥或该平台密钥可选）才去请求。
+pub fn usable(provider: &AiProvider, key: Option<&str>) -> bool {
+    if provider.normalized_base_url().is_empty() || provider.model.trim().is_empty() {
+        return false;
+    }
+    let has_key = key
+        .map(str::trim)
+        .map(|key| !key.is_empty())
+        .unwrap_or(false);
+    has_key || provider.info().key_optional
+}
+
+/// 同步调用（给翻译、纪要的后台线程用）：内容走 system message，
+/// 不带 `max_tokens`，按平台关闭 thinking。
+pub fn chat(
+    provider: &AiProvider,
+    key: Option<&str>,
+    system: &str,
+    user: &str,
+    timeout: Duration,
+) -> Result<String, String> {
+    if !usable(provider, key) {
+        return Err("AI 服务未配置".into());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(|error| format!("无法创建 HTTP 客户端：{error}"))?;
+    let body = chat_body(
+        &provider.model,
+        json!([
+            { "role": "system", "content": system },
+            { "role": "user", "content": user }
+        ]),
+        provider.info(),
+    );
+    let url = format!(
+        "{}/chat/completions",
+        provider.normalized_base_url().trim_end_matches('/')
+    );
+    let mut request = client
+        .post(url)
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .json(&body);
+    if let Some(key) = key.map(str::trim).filter(|key| !key.is_empty()) {
+        request = request.bearer_auth(key);
+    }
+    let response = request
+        .send()
+        .map_err(|error| format!("网络错误：{error}"))?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let text = response.text().unwrap_or_default();
+        return Err(format!("{status} {}", short_error(&text)));
+    }
+    let value: Value = response
+        .json()
+        .map_err(|error| format!("返回的不是 JSON：{error}"))?;
+    let content = value
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if content.is_empty() {
+        return Err("模型没有返回内容".into());
+    }
+    Ok(content)
+}
+
 /// 从平台错误 JSON 里取一句短说明；不包含请求头或密钥。
 fn short_error(text: &str) -> String {
     let value = serde_json::from_str::<Value>(text).ok();

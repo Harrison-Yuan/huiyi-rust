@@ -97,6 +97,7 @@ export function LiveView({
                   {line.speaker === "me" ? "麦克风" : "电脑"}
                 </span>
                 <p>{line.src}</p>
+                {line.dst && <p className="live-dst">{line.dst}</p>}
               </li>
             ))}
             {partials.map((partial) => (
@@ -105,10 +106,13 @@ export function LiveView({
                 <span className={`live-tag ${partial.source === "mic" ? "me" : "them"}`}>
                   {partial.source === "mic" ? "麦克风" : "电脑"}
                 </span>
-                <p>
-                  {partial.text}
-                  <span className="live-caret" />
-                </p>
+                <div>
+                  <p>
+                    {partial.text}
+                    <span className="live-caret" />
+                  </p>
+                  {partial.dst && <p className="live-dst">{partial.dst}</p>}
+                </div>
               </li>
             ))}
           </ol>

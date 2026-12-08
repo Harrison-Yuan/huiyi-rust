@@ -13,6 +13,7 @@ import type {
   MeetingStatePayload,
   MeetingStatus,
   MicPayload,
+  NotesReadyPayload,
   PartialLine,
   ProviderPreset,
   Session,
@@ -222,7 +223,10 @@ export function App() {
       listen<TranscriptLine>("live-line", (event) => {
         const line = event.payload;
         setMeetingLines((previous) => {
-          const next = [...previous, line];
+          const exists = previous.some((item) => item.id === line.id);
+          const next = exists
+            ? previous.map((item) => (item.id === line.id ? line : item))
+            : [...previous, line];
           next.sort((a, b) => a.t - b.t);
           return next;
         });
@@ -249,6 +253,26 @@ export function App() {
           .refreshSessions()
           .then(setSessions)
           .catch(() => {});
+      }),
+    );
+    add(
+      listen<NotesReadyPayload>("notes-ready", (event) => {
+        const sessionId = event.payload.sessionId;
+        api
+          .refreshSessions()
+          .then(setSessions)
+          .catch(() => {});
+        api
+          .getSession(sessionId)
+          .then((latest) => {
+            if (latest) {
+              setSession((previous) =>
+                previous && previous.id === sessionId ? latest : previous,
+              );
+            }
+          })
+          .catch(() => {});
+        setMessage("会议纪要已生成");
       }),
     );
 

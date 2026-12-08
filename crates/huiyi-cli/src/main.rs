@@ -5,10 +5,11 @@
 use huiyi_core::asr::{read_wave_16k, Recognizer, SAMPLE_RATE};
 use huiyi_core::audio::{AudioFrame, AudioSource};
 use huiyi_core::listen::{ChannelListener, ListenEngine, ListenEvent, SpeechSegment};
-use huiyi_core::meeting::{MeetingController, MeetingEvent};
+use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
 use huiyi_core::paths;
 use huiyi_core::session::SessionStore;
+use huiyi_core::translate::{Kind, Translator};
 use huiyi_core::vad::VadOptions;
 use std::io::Write;
 use std::path::Path;
@@ -36,6 +37,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "transcribe" | "asr" => cmd_transcribe(&args[1..]),
         "listen" => cmd_listen(&args[1..]),
         "meeting" => cmd_meeting(&args[1..]),
+        "translate" => cmd_translate(&args[1..]),
         "vad" | "segments" => cmd_vad(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -61,8 +63,11 @@ fn print_usage() {
                       [--official] [--no-download]
       模拟一场会议：VAD 断句 → SenseVoice 识别，打印逐字稿与实时草稿
   huiyi-cli meeting <wav> [--model <id>] [--language <code>] [--threads <n>]
-                      [--official] [--no-download]
+                      [--official] [--no-download] [--translate]
+                      [--target <code>] [--engine <id>]
       把 WAV 当成一场会议跑完整流程，并写入 session.json
+  huiyi-cli translate <text> [--source <code>] [--target <code>] [--engine <id>]
+      用免费机器翻译翻译一段文字；engine 为 auto 或 transmart/volcengine/google/yandex/bing
 
 模型 id：sensevoice（默认）、whisper-base、whisper-small
 语言：auto（默认）或 zh、en、ja、ko、yue 等
@@ -77,10 +82,14 @@ struct Options {
     /// 优先官方源（默认优先国内镜像）。
     official: bool,
     language: String,
+    source: String,
+    target: String,
+    engine: String,
     threads: usize,
     no_download: bool,
     check_only: bool,
     json: bool,
+    translate: bool,
     positional: Vec<String>,
 }
 
@@ -90,10 +99,14 @@ impl Default for Options {
             model: AsrModel::SenseVoice,
             official: false,
             language: "auto".into(),
+            source: "auto".into(),
+            target: "zh-CN".into(),
+            engine: "auto".into(),
             threads: 4,
             no_download: false,
             check_only: false,
             json: false,
+            translate: false,
             positional: Vec::new(),
         }
     }
@@ -111,6 +124,15 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--language" | "--lang" => {
                 options.language = iter.next().ok_or("--language 需要一个值")?.to_string();
             }
+            "--target" => {
+                options.target = iter.next().ok_or("--target 需要一个值")?.to_string();
+            }
+            "--source" => {
+                options.source = iter.next().ok_or("--source 需要一个值")?.to_string();
+            }
+            "--engine" => {
+                options.engine = iter.next().ok_or("--engine 需要一个值")?.to_string();
+            }
             "--threads" => {
                 let value = iter.next().ok_or("--threads 需要一个值")?;
                 options.threads = value
@@ -123,6 +145,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
             "--no-download" => options.no_download = true,
             "--check" => options.check_only = true,
             "--json" => options.json = true,
+            "--translate" => options.translate = true,
             other if other.starts_with('-') => return Err(format!("不认识的参数：{other}")),
             other => options.positional.push(other.to_string()),
         }
@@ -366,12 +389,34 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     let sessions =
         SessionStore::open(paths::paths().sessions()).map_err(|error| error.to_string())?;
-    let mut controller =
-        MeetingController::start(sessions, listen, "zh-CN").map_err(|error| error.to_string())?;
+    let (dst_lang, translator) = if options.translate {
+        let target = options.target.trim();
+        let target = if target.eq_ignore_ascii_case("auto") {
+            "zh-CN"
+        } else {
+            target
+        };
+        (
+            target.to_string(),
+            Some(Translator::new(options.engine.trim(), None)),
+        )
+    } else {
+        ("zh-CN".to_string(), None)
+    };
+    let mut controller = MeetingController::start(
+        sessions,
+        listen,
+        MeetingOptions {
+            dst_lang,
+            translator,
+        },
+    )
+    .map_err(|error| error.to_string())?;
     let meeting_id = controller.id().to_string();
 
     let mut lines = 0;
     let mut partials = 0;
+    let mut seen = std::collections::HashSet::new();
     let chunk = SAMPLE_RATE as usize / 10;
     for (index, slice) in samples.chunks(chunk).enumerate() {
         let frame = AudioFrame::new(
@@ -382,8 +427,13 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         for event in controller.push(&frame) {
             match event {
                 MeetingEvent::Line(line) => {
-                    lines += 1;
-                    println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+                    if seen.insert(line.id.clone()) {
+                        lines += 1;
+                        println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+                    }
+                    if let Some(dst) = line.dst.as_deref() {
+                        println!("         → {dst}");
+                    }
                 }
                 MeetingEvent::Partial { .. } => partials += 1,
                 MeetingEvent::State(_) => {}
@@ -393,8 +443,13 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
     let (saved, events) = controller.stop().map_err(|error| error.to_string())?;
     for event in events {
         if let MeetingEvent::Line(line) = event {
-            lines += 1;
-            println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+            if seen.insert(line.id.clone()) {
+                lines += 1;
+                println!("[{:6.2}s] {} {}", line.t, line.speaker, line.src);
+            }
+            if let Some(dst) = line.dst.as_deref() {
+                println!("         → {dst}");
+            }
         }
     }
     match saved {
@@ -408,6 +463,29 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         None => println!("没有听到语音，未保存会议（{meeting_id}）"),
     }
     Ok(())
+}
+
+fn cmd_translate(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    if options.positional.is_empty() {
+        return Err("需要给出要翻译的文字".into());
+    }
+    let text = options.positional.join(" ");
+    let source = options.source.trim();
+    let target = options.target.trim();
+    let translator = Translator::new(options.engine.trim(), None);
+    let started = Instant::now();
+    match translator.translate(&text, source, target, Kind::Sentence, None) {
+        Some(out) => {
+            println!("{out}");
+            eprintln!(
+                "{source} → {target}，用时 {:.2} 秒",
+                started.elapsed().as_secs_f64()
+            );
+            Ok(())
+        }
+        None => Err("所有翻译源都没有返回（可能被限流或网络不通）".into()),
+    }
 }
 
 fn cmd_vad(args: &[String]) -> Result<(), String> {

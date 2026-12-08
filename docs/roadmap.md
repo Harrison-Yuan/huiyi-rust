@@ -249,39 +249,51 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
-## M4 翻译、AI 与纪要（P1）
+## M4 翻译、AI 与纪要（P1，主体完成）
 
 目标：字幕翻译、实时纪要、会后完整纪要。
 
-- [ ] `huiyi-core::translate`
-  - [ ] `TranslationService`
-  - [ ] `MachineTranslators`：TranSmart / 火山 / Google / Yandex / Bing
-  - [ ] `auto` 轮询、失败休息、最快优先
-  - [ ] 草稿翻译限频（最多 1 次/秒，单并发）
-  - [ ] `LooksTranslated` 安全检查
-- [ ] `huiyi-core::ai`
-  - [ ] `AiClient` 通用 chat
-  - [ ] 优先级门、平台间隔
-  - [ ] 内容放 system message
-  - [ ] 永不发送 `max_tokens`
-  - [ ] 按预设关闭 thinking
+- [x] `huiyi-core::translate`
+  - [x] `Translator`：AI 优先、机器翻译兜底
+  - [x] 五个免费源：火山 / Yandex / TranSmart / Google / Bing
+  - [x] `auto` 按顺序尝试，失败退避（15 秒起、翻倍、最多 5 分钟）
+  - [x] 草稿翻译限频（最多 1 次/秒，单并发，陈旧结果丢弃）
+  - [x] `looks_translated` 安全检查
+  - [x] `same_language` / CJK 拼接 / 各源语言码映射
+- [x] `huiyi-core::ai`
+  - [x] 同步 `chat`（翻译与纪要用），内容放 system message
+  - [x] 永不发送 `max_tokens`，按预设关闭 thinking
+  - [x] 未配置时直接判为不可用，不发起请求
+  - [ ] 优先级门、平台间隔（并发限流）
   - [ ] 错误分类：key、网络、限流、模型
-- [ ] `huiyi-core::notes`
-  - [ ] 纪要模板 prompt
-  - [ ] 宽松 JSON 解析
-  - [ ] 议题、结论、待办、术语
-  - [ ] 会后完整版
+- [x] `huiyi-core::notes`
+  - [x] 7 个内置纪要模板的 prompt
+  - [x] 宽松 JSON 解析（代码块、结尾逗号）
+  - [x] 议题、结论、待办、术语
+  - [x] 会后完整版（会议结束后台生成并写回 `session.json`）
+  - [ ] 15 个模板与自定义模板（M6）
   - [ ] 实时纪要节流（约 45 秒）
-- [ ] UI
+  - [ ] 超长会议分块生成与合并
+- [x] UI
   - [ ] 实时面板“纪要”标签
-  - [ ] 设置页 AI 服务完整表单
-  - [ ] 纪要渲染卡片
+  - [x] 设置页 AI 服务表单、翻译开关/目标语言/翻译源
+  - [x] 实时面板显示原文 + 译文（句子与草稿）
+  - [x] 会议记录页已有的纪要卡片会显示新生成的纪要
 
 验收：
 
-- 英文视频 → 中文字幕，延迟可接受。
-- AI key 无效时只提示，不阻塞字幕。
-- 纪要能识别结论和待办，且能跳回逐字稿时间点。
+- [x] 英文视频 → 中文字幕，延迟可接受（火山 0.35 秒、Yandex 1.2 秒）。
+- [x] AI key 无效时只提示，不阻塞字幕（翻译退回免费源；纪要跳过）。
+- [ ] 纪要能识别结论和待办，且能跳回逐字稿时间点（需真实 AI key 人工验证）。
+
+验证记录（2026-12-08）：
+
+- `huiyi-cli translate "Hello, this is a test." --source en --target zh-CN` → 你好，这是一个测试。
+- `huiyi-cli meeting <英文 wav> --translate --target zh-CN` → `session.json` 写入 `dst`，`srcLang: en`、`dstLang: zh-CN`。
+- 本机网络下火山与 Yandex 可用；TranSmart / Google / Bing 失败后自动退避，不影响自动模式出结果。
+- 47 个 Rust 单元测试通过（M4 新增 8 个：语言判断、译文脚本检查、语言码映射、无网络翻译、纪要与模板解析）。
+
+参考：`Translator.cs`、`MachineTranslators.cs`、`Notes.cs`、`NoteTemplates.cs`。
 
 ---
 

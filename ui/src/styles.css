@@ -1053,6 +1053,12 @@ select:focus {
   line-height: 1.55;
 }
 
+.live-line .live-dst {
+  margin-top: 2px;
+  color: #a6adc8;
+  font-size: 13px;
+}
+
 .live-line.partial p {
   color: #b9bffa;
 }

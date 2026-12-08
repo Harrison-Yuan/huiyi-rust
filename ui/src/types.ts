@@ -190,6 +190,7 @@ export interface PartialLine {
   text: string;
   lang: string;
   start: number;
+  dst?: string | null;
 }
 
 export interface MeetingStatePayload {
@@ -201,5 +202,9 @@ export interface MeetingStartedPayload {
 }
 
 export interface MeetingEndedPayload {
+  sessionId: string;
+}
+
+export interface NotesReadyPayload {
   sessionId: string;
 }

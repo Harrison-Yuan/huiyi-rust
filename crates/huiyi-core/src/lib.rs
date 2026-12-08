@@ -9,10 +9,12 @@ pub mod listen;
 pub mod log;
 pub mod meeting;
 pub mod models;
+pub mod notes;
 pub mod paths;
 pub mod providers;
 pub mod session;
 pub mod settings;
+pub mod translate;
 pub mod vad;
 
 pub const APP_NAME: &str = "会译";

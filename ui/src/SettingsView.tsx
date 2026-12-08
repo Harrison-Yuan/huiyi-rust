@@ -101,6 +101,23 @@ export function SettingsView(props: Props) {
             onChange={(value) => props.onChange({ translationOn: value })}
           />
 
+          <Field label="翻译源">
+            <select
+              value={settings.machineTranslator}
+              onChange={(event) =>
+                props.onChange({ machineTranslator: event.target.value })
+              }
+            >
+              <option value="auto">自动（免费翻译轮流尝试）</option>
+              <option value="ai">AI 大模型（更准，消耗额度）</option>
+              <option value="transmart">腾讯交互翻译</option>
+              <option value="volcengine">火山翻译</option>
+              <option value="google">Google 翻译</option>
+              <option value="yandex">Yandex 翻译</option>
+              <option value="bing">必应翻译</option>
+            </select>
+          </Field>
+
           <Toggle
             label="同时听麦克风"
             hint="电脑声音和麦克风分开识别；会议室的讨论也会进入逐字稿。"

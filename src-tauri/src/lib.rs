@@ -3,7 +3,7 @@ use huiyi_core::ai;
 use huiyi_core::audio::AudioFrame;
 use huiyi_core::keys::KeyStore;
 use huiyi_core::listen::{ListenEngine, SegmentEngine, SpeechSegment};
-use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingState};
+use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions, MeetingState};
 use huiyi_core::models::{AsrModel, ModelStore};
 use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
@@ -11,6 +11,7 @@ use huiyi_core::session::{
     MeetingNotes, NoteItem, NoteTerm, Session, SessionStore, SessionSummary, TranscriptLine,
 };
 use huiyi_core::settings::{AiProvider, AppSettings};
+use huiyi_core::translate::{AiConfig, Translator};
 use huiyi_platform::{
     KeychainStore, MicEvent, MicMonitor, SystemAudioEvent, SystemAudioMonitor, PLATFORM_NAME,
 };
@@ -110,6 +111,7 @@ struct PartialPayload {
     text: String,
     lang: String,
     start: f64,
+    dst: Option<String>,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -127,6 +129,12 @@ struct MeetingStartedPayload {
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MeetingEndedPayload {
+    session_id: String,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotesReadyPayload {
     session_id: String,
 }
 
@@ -173,6 +181,7 @@ fn emit_meeting_events(app: &AppHandle, events: Vec<MeetingEvent>) {
                 text,
                 lang,
                 start,
+                dst,
             } => {
                 let _ = app.emit(
                     "partial",
@@ -181,6 +190,7 @@ fn emit_meeting_events(app: &AppHandle, events: Vec<MeetingEvent>) {
                         text,
                         lang,
                         start,
+                        dst,
                     },
                 );
             }
@@ -459,8 +469,28 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
     } else {
         settings.target.clone()
     };
-    let controller =
-        MeetingController::start(store, listen, dst_lang).map_err(|error| error.to_string())?;
+    let translator = if settings.translation_on {
+        let key = settings
+            .active_provider()
+            .and_then(|provider| state.keys.read(&provider.id).ok().flatten());
+        let ai = settings.active_provider().map(|provider| AiConfig {
+            provider: provider.clone(),
+            key,
+        });
+        Some(Translator::new(settings.machine_translator.clone(), ai))
+    } else {
+        None
+    };
+    let mut controller = MeetingController::start(
+        store,
+        listen,
+        MeetingOptions {
+            dst_lang,
+            translator,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    controller.set_mic_enabled(settings.listen_mic);
     let status = MeetingStatus {
         state: controller.state().id(),
         session_id: Some(controller.id().to_string()),
@@ -545,6 +575,7 @@ fn stop_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Str
         return Ok(None);
     };
     let (saved, events) = controller.stop().map_err(|error| error.to_string())?;
+    let finished = controller.session().clone();
     drop(guard);
     emit_meeting_events(&app, events);
     stop_mic_monitor_now(&state);
@@ -560,8 +591,67 @@ fn stop_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Str
                 session_id: session_id.clone(),
             },
         );
+        spawn_notes(&app, &state, finished);
     }
     Ok(saved)
+}
+
+/// 会议结束、记录落盘后在后台生成纪要；没有 AI 服务或没有逐字稿时跳过。
+fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
+    if session.lines.is_empty() {
+        return;
+    }
+    let settings = match state.settings.lock() {
+        Ok(settings) => settings.clone(),
+        Err(_) => return,
+    };
+    let Some(provider) = settings.active_provider().cloned() else {
+        return;
+    };
+    let key = state.keys.read(&provider.id).ok().flatten();
+    let config = huiyi_core::notes::NotesConfig { provider, key };
+    if !config.usable() {
+        return;
+    }
+    let template_id = settings.default_template_id.clone();
+    let language_code = if !settings.notes_language.eq_ignore_ascii_case("auto") {
+        settings.notes_language.clone()
+    } else if !settings.target.eq_ignore_ascii_case("auto") {
+        settings.target.clone()
+    } else {
+        "zh-CN".to_string()
+    };
+    let language = huiyi_core::translate::english_name(&language_code).to_string();
+    let sessions = state.paths.sessions();
+    let handle = app.clone();
+    let session_id = session.id.clone();
+    let _ = std::thread::Builder::new()
+        .name("huiyi-notes".into())
+        .spawn(move || {
+            let result = huiyi_core::notes::generate(&config, &session.lines, &template_id, &language);
+            let notes = match result {
+                Ok(notes) => notes,
+                Err(error) => {
+                    huiyi_core::log::debug(format!("notes: 生成失败 ({error})"));
+                    return;
+                }
+            };
+            let mut updated = session;
+            updated.notes = Some(notes);
+            let store = match SessionStore::open(sessions) {
+                Ok(store) => store,
+                Err(error) => {
+                    huiyi_core::log::debug(format!("notes: 打开会议库失败 ({error})"));
+                    return;
+                }
+            };
+            if let Err(error) = store.save(&updated) {
+                huiyi_core::log::debug(format!("notes: 保存失败 ({error})"));
+                return;
+            }
+            huiyi_core::log::debug(format!("notes: 已生成 {session_id}"));
+            let _ = handle.emit("notes-ready", NotesReadyPayload { session_id });
+        });
 }
 
 #[tauri::command]

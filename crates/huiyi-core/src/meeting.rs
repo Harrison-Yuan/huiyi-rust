@@ -8,11 +8,14 @@ use crate::error::Result;
 use crate::listen::{HeardLine, ListenEngine, ListenEvent};
 use crate::log;
 use crate::session::{Session, SessionStore, TranscriptLine};
+use crate::translate::{same_language, Job, JobKind, TranslationWorker, Translator};
 use chrono::Utc;
 use std::time::{Duration, Instant};
 
 /// 逐字稿最多每 2 秒落盘一次，避免频繁写文件。
 const SAVE_EVERY: Duration = Duration::from_secs(2);
+/// 草稿翻译最多每秒一次，且同时只有一条在飞。
+const DRAFT_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -34,17 +37,34 @@ impl MeetingState {
     }
 }
 
+/// 启动会议需要的翻译配置。
+pub struct MeetingOptions {
+    pub dst_lang: String,
+    /// 有翻译器时，正式句子写回译文，正在说的话按秒刷新草稿译文。
+    pub translator: Option<Translator>,
+}
+
+impl MeetingOptions {
+    pub fn simple(dst_lang: impl Into<String>) -> Self {
+        Self {
+            dst_lang: dst_lang.into(),
+            translator: None,
+        }
+    }
+}
+
 /// 控制器产出的增量，交给 Tauri 转发给界面。
 #[derive(Clone, Debug)]
 pub enum MeetingEvent {
-    /// 正在说的这一句。
+    /// 正在说的这一句（`dst` 是草稿译文）。
     Partial {
         source: AudioSource,
         text: String,
         lang: String,
         start: f64,
+        dst: Option<String>,
     },
-    /// 新写入逐字稿的一行。
+    /// 新写入或更新后的逐字稿一行；界面按 id 覆盖。
     Line(TranscriptLine),
     State(MeetingState),
 }
@@ -84,6 +104,16 @@ fn insert_line(lines: &mut Vec<TranscriptLine>, line: TranscriptLine) {
     lines.insert(at, line);
 }
 
+/// 界面正在显示的那一句草稿；译文回来时用来补齐。
+struct LastPartial {
+    seq: u64,
+    source: AudioSource,
+    text: String,
+    lang: String,
+    start: f64,
+    dst: Option<String>,
+}
+
 /// 一场进行中的会议。
 pub struct MeetingController {
     store: SessionStore,
@@ -96,14 +126,19 @@ pub struct MeetingController {
     dirty: bool,
     last_save: Instant,
     dst_lang: String,
+    translator: Option<TranslationWorker>,
+    last_partial: Option<LastPartial>,
+    latest_partial_seq: u64,
+    draft_in_flight: bool,
+    last_draft_at: Option<Instant>,
 }
 
 impl MeetingController {
-    /// `dst_lang` 是逐字稿译文的目标语言；翻译在下一阶段接上，先按设置记下来。
+    /// `options.dst_lang` 是逐字稿译文的目标语言。
     pub fn start(
         store: SessionStore,
         listen: ListenEngine,
-        dst_lang: impl Into<String>,
+        options: MeetingOptions,
     ) -> Result<Self> {
         let now = Utc::now();
         let mut id = Session::new_live_id(now);
@@ -115,6 +150,7 @@ impl MeetingController {
         // 先把文件夹和空记录写下来：中途崩溃也能看到这场会议还在进行。
         store.save(&session)?;
         log::debug(format!("meeting: 开始 {}", session.id));
+        let translator = options.translator.map(TranslationWorker::start);
         Ok(Self {
             store,
             listen,
@@ -125,7 +161,12 @@ impl MeetingController {
             paused_at: None,
             dirty: false,
             last_save: Instant::now(),
-            dst_lang: dst_lang.into(),
+            dst_lang: options.dst_lang,
+            translator,
+            last_partial: None,
+            latest_partial_seq: 0,
+            draft_in_flight: false,
+            last_draft_at: None,
         })
     }
 
@@ -157,7 +198,8 @@ impl MeetingController {
             return Vec::new();
         }
         self.listen.push(frame);
-        let events = self.collect_listen_events();
+        let mut events = self.collect_listen_events();
+        events.extend(self.collect_translation_results());
         self.maybe_save();
         events
     }
@@ -168,6 +210,7 @@ impl MeetingController {
             (true, MeetingState::Listening) => {
                 self.state = MeetingState::Paused;
                 self.paused_at = Some(Instant::now());
+                self.last_partial = None;
             }
             (false, MeetingState::Paused) => {
                 if let Some(at) = self.paused_at.take() {
@@ -188,12 +231,18 @@ impl MeetingController {
         self.listen.mic_enabled()
     }
 
-    /// 结束会议：把还在说的内容识别完、写盘；空会议直接删掉。
+    /// 结束会议：把还在说的内容识别完、翻完、写盘；空会议直接删掉。
     /// 返回保存的会议 id（空会议为 None）和最后一批逐字稿事件。
     pub fn stop(&mut self) -> Result<(Option<String>, Vec<MeetingEvent>)> {
         self.state = MeetingState::Ending;
         self.listen.finish();
-        let events = self.collect_listen_events();
+        let mut events = self.collect_listen_events();
+        // 把已提交的句子翻译等完，最后一批译文也要写进记录。
+        if let Some(worker) = self.translator.as_mut() {
+            worker.finish();
+        }
+        events.extend(self.collect_translation_results());
+        self.last_partial = None;
         self.paused_at = None;
         self.session.ended_at = Some(Utc::now());
 
@@ -222,17 +271,132 @@ impl MeetingController {
                     text,
                     lang,
                     start,
-                } => events.push(MeetingEvent::Partial {
-                    source,
-                    text,
-                    lang,
-                    start,
-                }),
+                } => {
+                    self.latest_partial_seq += 1;
+                    let seq = self.latest_partial_seq;
+                    self.last_partial = Some(LastPartial {
+                        seq,
+                        source,
+                        text: text.clone(),
+                        lang: lang.clone(),
+                        start,
+                        dst: None,
+                    });
+                    self.submit_draft(seq, &text, &lang);
+                    events.push(MeetingEvent::Partial {
+                        source,
+                        text,
+                        lang,
+                        start,
+                        dst: None,
+                    });
+                }
                 ListenEvent::Final(heard) => {
                     let line = line_from_heard(&heard, &self.dst_lang);
+                    self.submit_line_translation(&line);
                     insert_line(&mut self.session.lines, line.clone());
                     self.dirty = true;
+                    self.last_partial = None;
                     events.push(MeetingEvent::Line(line));
+                }
+            }
+        }
+        events
+    }
+
+    /// 提交正式句子的翻译；草稿每秒最多一次、且同时只有一条在飞。
+    fn submit_draft(&mut self, seq: u64, text: &str, lang: &str) {
+        let Some(worker) = self.translator.as_ref() else {
+            return;
+        };
+        if same_language(lang, &self.dst_lang) || self.draft_in_flight {
+            return;
+        }
+        let due = self
+            .last_draft_at
+            .map(|at| at.elapsed() >= DRAFT_EVERY)
+            .unwrap_or(true);
+        if !due {
+            return;
+        }
+        self.draft_in_flight = true;
+        self.last_draft_at = Some(Instant::now());
+        worker.submit(Job {
+            kind: JobKind::Draft {
+                seq,
+                target: self.dst_lang.clone(),
+            },
+            text: text.to_string(),
+            source: lang.to_string(),
+            shown: None,
+        });
+    }
+
+    fn submit_line_translation(&self, line: &TranscriptLine) {
+        let Some(worker) = self.translator.as_ref() else {
+            return;
+        };
+        if same_language(&line.src_lang, &self.dst_lang) || line.src.is_empty() {
+            return;
+        }
+        worker.submit(Job {
+            kind: JobKind::Line {
+                line_id: line.id.clone(),
+                target: self.dst_lang.clone(),
+            },
+            text: line.src.clone(),
+            source: line.src_lang.clone(),
+            shown: None,
+        });
+    }
+
+    fn collect_translation_results(&mut self) -> Vec<MeetingEvent> {
+        let results = match self.translator.as_ref() {
+            Some(worker) => worker.drain(),
+            None => return Vec::new(),
+        };
+        let mut events = Vec::new();
+        for result in results {
+            match result.kind {
+                JobKind::Line { line_id, .. } => {
+                    let Some(out) = result.text else {
+                        continue;
+                    };
+                    let Some(line) = self
+                        .session
+                        .lines
+                        .iter_mut()
+                        .find(|line| line.id == line_id)
+                    else {
+                        continue;
+                    };
+                    if line.dst.as_deref() == Some(out.as_str()) {
+                        continue;
+                    }
+                    line.dst = Some(out);
+                    self.dirty = true;
+                    events.push(MeetingEvent::Line(line.clone()));
+                }
+                JobKind::Draft { seq, .. } => {
+                    self.draft_in_flight = false;
+                    let Some(out) = result.text else {
+                        continue;
+                    };
+                    let Some(last) = self.last_partial.as_mut() else {
+                        continue;
+                    };
+                    if last.seq != seq {
+                        // 更晚的草稿已经显示，旧译文丢掉。
+                        continue;
+                    }
+                    last.dst = Some(out.clone());
+                    events.push(MeetingEvent::Partial {
+                        source: last.source,
+                        text: last.text.clone(),
+                        lang: last.lang.clone(),
+                        start: last.start,
+                        dst: Some(out),
+                    });
                 }
             }
         }
