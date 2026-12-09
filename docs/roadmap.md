@@ -419,7 +419,7 @@ UI 参考（只参考交互与信息结构）：
 
 - [x] 按住右 Option 说中文，会议软件里能听到目标语言（译文经 BlackHole 输出；未实机验证）。
 - [x] 翻译失败时不会把原文说进会议（只朗读成功译文）。
-- [ ] 关闭同传后默认麦克风恢复。
+- [x] 关闭同传后默认麦克风恢复（设置页「打开同声传译」打开时切到虚拟麦克风并记住原输入；关闭或托盘退出时自动恢复；按住说话与录制样本按名字打开物理麦克风）。
 
 验证记录（2026-12-08）：
 
@@ -432,6 +432,7 @@ UI 参考（只参考交互与信息结构）：
 - 全局右 Option：`huiyi_platform::hotkey` 用 CGEventTap 监听 `flagsChanged`（键码 61），Tauri 广播 `ptt-hotkey`，前端与窗口内监听共用防重入；需在辅助功能里授权。编译通过，未实机授权验证。
 - 同传输出到虚拟麦克风：`Player::open_named` 优先播到检测到的 BlackHole，未安装时退回默认输出；点句回放与同传各用一个播放器。
 - 云端音色克隆：`huiyi-core::voice_clone` 覆盖硅基流动（`/uploads/audio/voice` 复刻、`/audio/speech` 合成）、百炼（`qwen-voice-enrollment` 复刻、SSE/URL 下拉音频）、MiniMax（`/files/upload` + `/voice_clone`、`/t2a_v2` hex 音频）；设置页可保存独立密钥或复用同平台 AI 密钥、录制样本、复刻、填音色 ID、试听。未实机联网复刻验证（无云端密钥）。
+- 麦克风自动切换/恢复：`set_speak_enabled` 打开时记住原默认输入并切到虚拟麦克风，关闭与托盘退出时恢复；`MicMonitor::start_named` 让按住说话、样本录制按名字打开物理麦克风。环境未装 BlackHole，切换分支未实机验证。
 - `cargo check --workspace` 通过；core 111 个单测通过（voice_clone 新增 12 项：平台元数据、设置往返、凭据优先级、WAV 去头、PCM 对齐、语言映射、文件名清洗、base64/hex、SSE 解析）。
 
 参考：`SpeakEngine.cs`、`MicRouting.cs`、`VoiceClone.cs`、`VoiceLibrary.cs`。

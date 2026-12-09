@@ -1210,6 +1210,79 @@ impl Speaker for TtsSpeaker<'_> {
     }
 }
 
+/// 同传模式下默认输入已切到虚拟麦克风，采集要走物理麦克风。
+fn capture_input(state: &AppState) -> Option<String> {
+    state.settings.lock().ok().and_then(|settings| {
+        settings
+            .speak_mic_id
+            .clone()
+            .or_else(|| settings.speak_saved_mic_id.clone())
+    })
+}
+
+/// 把默认输入切回同传前的设备。
+fn restore_saved_input(state: &AppState) -> Result<(), String> {
+    let saved = {
+        let mut settings = state
+            .settings
+            .lock()
+            .map_err(|_| "设置被占用".to_string())?;
+        let saved = settings.speak_saved_mic_id.take();
+        if saved.is_some() {
+            settings
+                .save(&state.paths.settings_file())
+                .map_err(|error| error.to_string())?;
+        }
+        saved
+    };
+    if let Some(name) = saved {
+        huiyi_platform::routing::set_default_input(&name)?;
+    }
+    Ok(())
+}
+
+/// 打开/关闭同声传译：打开时把默认输入切到虚拟麦克风（会议软件用「默认」即可听到译文），
+/// 关闭时切回原来的麦克风。
+#[tauri::command]
+fn set_speak_enabled(enabled: bool, state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let mut settings = state
+            .settings
+            .lock()
+            .map_err(|_| "设置被占用".to_string())?;
+        settings.speak_enabled = enabled;
+        settings
+            .save(&state.paths.settings_file())
+            .map_err(|error| error.to_string())?;
+    }
+    if !enabled {
+        return restore_saved_input(&state);
+    }
+    let (route, already_saved) = {
+        let settings = state
+            .settings
+            .lock()
+            .map_err(|_| "设置被占用".to_string())?;
+        (settings.speak_route_mic, settings.speak_saved_mic_id.is_some())
+    };
+    if !route || already_saved {
+        return Ok(());
+    }
+    let devices = huiyi_platform::routing::devices();
+    let Some(virtual_mic) = devices.virtual_mic else {
+        return Ok(());
+    };
+    huiyi_platform::routing::set_default_input(&virtual_mic)?;
+    let mut settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?;
+    settings.speak_saved_mic_id = devices.default_input;
+    settings
+        .save(&state.paths.settings_file())
+        .map_err(|error| error.to_string())
+}
+
 /// 按住说话：开始采集麦克风。
 #[tauri::command]
 fn ptt_start(state: State<'_, AppState>) -> Result<(), String> {
@@ -1219,7 +1292,8 @@ fn ptt_start(state: State<'_, AppState>) -> Result<(), String> {
     }
     let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
     let sink = Arc::clone(&buffer);
-    let monitor = MicMonitor::start(move |event| {
+    let device = capture_input(&state);
+    let monitor = MicMonitor::start_named(device.as_deref(), move |event| {
         if let MicEvent::Frame(frame) = event {
             if let Ok(mut samples) = sink.lock() {
                 if samples.len() < PTT_MAX_SAMPLES {
@@ -1485,7 +1559,8 @@ fn voice_sample_start(state: State<'_, AppState>) -> Result<(), String> {
     }
     let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
     let sink = Arc::clone(&buffer);
-    let monitor = MicMonitor::start(move |event| {
+    let device = capture_input(&state);
+    let monitor = MicMonitor::start_named(device.as_deref(), move |event| {
         if let MicEvent::Frame(frame) = event {
             if let Ok(mut samples) = sink.lock() {
                 if samples.len() < VOICE_SAMPLE_MAX_SAMPLES {
@@ -1773,7 +1848,15 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
-            "quit" => app.exit(0),
+            "quit" => {
+                // 退出前把同传切走的默认输入还原。
+                if let Some(state) = app.try_state::<AppState>() {
+                    if let Err(error) = restore_saved_input(&state) {
+                        eprintln!("restore input: {error}");
+                    }
+                }
+                app.exit(0)
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -1909,6 +1992,7 @@ pub fn run() {
             ptt_start,
             ptt_cancel,
             ptt_release,
+            set_speak_enabled,
             speak_text,
             voice_clone_providers,
             voice_clone_default_sample_text,

@@ -28,15 +28,26 @@ impl MicMonitor {
     where
         F: FnMut(MicEvent) + Send + 'static,
     {
+        Self::start_named(None, on_event)
+    }
+
+    /// 打开指定名字的输入设备（例如同传时默认输入已切到 BlackHole，
+    /// 仍要按名字打开物理麦克风）；找不到时退回默认输入。
+    pub fn start_named<F>(name: Option<&str>, on_event: F) -> Result<Self, String>
+    where
+        F: FnMut(MicEvent) + Send + 'static,
+    {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let handler: Handler = Arc::new(Mutex::new(on_event));
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let device_name = name.map(str::to_string);
 
         let join = thread::Builder::new()
             .name("huiyi-mic".into())
             .spawn(move || {
-                if let Err(error) = run(thread_stop, handler.clone(), ready_tx.clone()) {
+                if let Err(error) = run(thread_stop, handler.clone(), ready_tx.clone(), device_name)
+                {
                     let _ = ready_tx.send(Err(error));
                 }
             })
@@ -70,10 +81,21 @@ fn run(
     stop: Arc<AtomicBool>,
     handler: Handler,
     ready: mpsc::SyncSender<Result<(), String>>,
+    device_name: Option<String>,
 ) -> Result<(), String> {
     let host = cpal::default_host();
-    let device = host
-        .default_input_device()
+    let device = device_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .and_then(|name| {
+            host.input_devices().ok().and_then(|devices| {
+                devices
+                    .into_iter()
+                    .find(|device| device_matches(device, name))
+            })
+        })
+        .or_else(|| host.default_input_device())
         .ok_or_else(|| "没有可用的麦克风".to_string())?;
     let supported = device
         .default_input_config()
@@ -96,6 +118,13 @@ fn run(
         thread::sleep(Duration::from_millis(100));
     }
     Ok(())
+}
+
+fn device_matches(device: &cpal::Device, want: &str) -> bool {
+    let Ok(name) = device.name() else {
+        return false;
+    };
+    name == want || name.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
 }
 
 fn build<T>(

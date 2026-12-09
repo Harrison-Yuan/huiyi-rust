@@ -102,6 +102,8 @@ export const api = {
   pttStart: () => invoke<void>("ptt_start"),
   pttCancel: () => invoke<void>("ptt_cancel"),
   pttRelease: () => invoke<InterpretResult | null>("ptt_release"),
+  setSpeakEnabled: (enabled: boolean) =>
+    invoke<void>("set_speak_enabled", { enabled }),
   voiceCloneProviders: () => invoke<VoiceCloneProvider[]>("voice_clone_providers"),
   voiceCloneDefaultSampleText: () =>
     invoke<string>("voice_clone_default_sample_text"),

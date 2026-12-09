@@ -819,6 +819,21 @@ export function App() {
     }
   };
 
+  const toggleSpeak = async (enabled: boolean) => {
+    try {
+      await api.setSpeakEnabled(enabled);
+      patchSettings({ speakEnabled: enabled });
+      setMessage(
+        enabled
+          ? "同声传译已打开：默认输入已切到虚拟麦克风"
+          : "同声传译已关闭：默认输入已恢复",
+      );
+      await refreshDevices();
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
   const openVirtualMicDownload = () => {
     api.openVirtualMicDownload().catch((reason) => setError(readError(reason)));
   };
@@ -1109,6 +1124,7 @@ export function App() {
             onOpenVirtualMicDownload={openVirtualMicDownload}
             onRouteToVirtualMic={() => void routeToVirtualMic()}
             onRestoreInput={() => void restoreInput()}
+            onToggleSpeak={(enabled) => void toggleSpeak(enabled)}
           />
         ) : null}
 

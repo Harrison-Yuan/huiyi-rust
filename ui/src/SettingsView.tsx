@@ -60,6 +60,7 @@ interface Props {
   onOpenVirtualMicDownload: () => void;
   onRouteToVirtualMic: () => void;
   onRestoreInput: () => void;
+  onToggleSpeak: (enabled: boolean) => void;
 }
 
 export function SettingsView(props: Props) {
@@ -521,6 +522,13 @@ export function SettingsView(props: Props) {
               </>
             )}
           </dl>
+
+          <Toggle
+            label="打开同声传译"
+            hint="打开时把默认输入切到虚拟麦克风（会议软件用「默认」就能听到译文）；关闭或退出会译时自动切回原来的麦克风。"
+            checked={settings.speakEnabled}
+            onChange={props.onToggleSpeak}
+          />
 
           <div className="button-row">
             <button className="ghost" onClick={props.onRefreshDevices}>
