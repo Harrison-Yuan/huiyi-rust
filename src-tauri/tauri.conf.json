@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "会译",
+  "productName": "Meetra",
   "version": "0.1.0",
   "identifier": "io.github.lingyichen.huiyi.rust",
   "build": {

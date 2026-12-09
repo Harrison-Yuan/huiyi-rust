@@ -274,3 +274,10 @@ export interface ExportResult {
   path: string;
   format: string;
 }
+
+export interface AudioDevices {
+  input: string[];
+  output: string[];
+  defaultInput?: string | null;
+  virtualMic?: string | null;
+}

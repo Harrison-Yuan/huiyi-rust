@@ -406,10 +406,10 @@ UI 参考（只参考交互与信息结构）：
   - [x] 不朗读未翻译文本（`interpret::spoken_text` / `speak_translation`：无译文、空译文、原文不读）
   - [ ] 监听播放防自回声（`interpret_segment` 已支持 `muted` 跳过，待接播放状态）
 - [ ] 虚拟麦克风
-  - [ ] BlackHole 2ch 检测
+  - [x] BlackHole 2ch 检测（`huiyi_core::routing` 名字匹配 + `huiyi_platform::routing` 枚举设备，设置页可见）
   - [ ] 安装引导、SHA-256 校验
   - [ ] 默认输入切换/恢复
-  - [ ] 无 BlackHole 时的降级提示
+  - [x] 无 BlackHole 时的降级提示（设置页提示安装 BlackHole 2ch）
 - [ ] 音色
   - [ ] 云端音色克隆
   - [ ] 声音样本录制
@@ -426,6 +426,7 @@ UI 参考（只参考交互与信息结构）：
 - `huiyi-cli voices` 能列出系统朗读声音；`huiyi-cli say "…" --lang zh-CN --out x.wav` 合成约 3 秒、95 KB 的 16 kHz WAV。
 - `huiyi-cli interpret 语音.wav --source zh --target en --out x.wav` 跑通识别→翻译→合成：识别「你好，这是一段语音合程测试。」→ 译文「Hello, this is a speech integration test.」→ 合成 3.53 秒译文语音。
 - 96 个 core 单测通过（M7 新增：按语言选声音、只朗读译文、全链路编排与防自回声跳过）。
+- 虚拟麦克风检测：`huiyi_core::routing` 名字匹配单测覆盖 BlackHole/Loopback/Soundflower 与无设备；`huiyi_platform::routing` 用 cpal 枚举设备，设置页展示状态。
 - `cargo check --workspace` 通过。
 
 参考：`SpeakEngine.cs`、`MicRouting.cs`、`VoiceClone.cs`、`VoiceLibrary.cs`。

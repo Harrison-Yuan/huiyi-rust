@@ -1076,6 +1076,12 @@ fn list_voices() -> Vec<huiyi_core::tts::Voice> {
     huiyi_core::tts::voices()
 }
 
+/// 系统音频设备概况，含虚拟麦克风检测。
+#[tauri::command]
+fn audio_devices() -> huiyi_platform::routing::Devices {
+    huiyi_platform::routing::devices()
+}
+
 /// 合成一段文字并播放（试听用）；把 PCM 灌进虚拟麦克风留到后续。
 #[tauri::command(async)]
 fn speak_text(
@@ -1348,6 +1354,7 @@ pub fn run() {
             set_todo_done,
             export_todos,
             list_voices,
+            audio_devices,
             speak_text,
             open_data_dir,
             create_demo_session,

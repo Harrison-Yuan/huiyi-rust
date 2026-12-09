@@ -9,6 +9,7 @@ import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  AudioDevices,
   GlossaryTerm,
   MeetingEndedPayload,
   MeetingStartedPayload,
@@ -66,6 +67,7 @@ export function App() {
   const [groups, setGroups] = useState<SessionGroup[]>([]);
   const [templates, setTemplates] = useState<NoteTemplate[]>([]);
   const [glossary, setGlossary] = useState<GlossaryTerm[]>([]);
+  const [devices, setDevices] = useState<AudioDevices | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -106,6 +108,7 @@ export function App() {
           nextTemplates,
           nextGroups,
           nextGlossary,
+          nextDevices,
         ] = await Promise.all([
           api.appInfo(),
           api.loadSettings(),
@@ -115,6 +118,7 @@ export function App() {
           api.listTemplates(),
           api.listGroups(),
           api.listGlossary(),
+          api.audioDevices(),
         ]);
         setInfo(nextInfo);
         setSettings(nextSettings);
@@ -124,6 +128,7 @@ export function App() {
         setTemplates(nextTemplates);
         setGroups(nextGroups);
         setGlossary(nextGlossary);
+        setDevices(nextDevices);
         setMeetingElapsed(nextMeeting.elapsedSeconds);
         if (nextMeeting.sessionId) {
           const live = await api.getSession(nextMeeting.sessionId);
@@ -785,10 +790,10 @@ export function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark">译</span>
+          <img className="brand-mark" src="/meetra.svg" alt="Meetra" />
           <span className="brand-text">
             <b>会译</b>
-            <small>Rust · Tauri</small>
+            <small>Meetra · Rust</small>
           </span>
         </div>
 
@@ -945,6 +950,7 @@ export function App() {
             glossary={glossary}
             onSaveGlossaryTerm={(term) => void saveGlossaryTerm(term)}
             onDeleteGlossaryTerm={(term) => void deleteGlossaryTerm(term)}
+            devices={devices}
           />
         ) : null}
 

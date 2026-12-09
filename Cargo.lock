@@ -1634,6 +1634,7 @@ dependencies = [
  "huiyi-core",
  "screencapturekit",
  "security-framework",
+ "serde",
 ]
 
 [[package]]

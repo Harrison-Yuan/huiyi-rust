@@ -1,6 +1,6 @@
-# 会译 · huiyi-rust
+# 会译 Meetra · huiyi-rust
 
-会译的 Rust + Tauri 重写版，先以 macOS 为第一个目标平台。
+会译（英文名 Meetra）的 Rust + Tauri 重写版，先以 macOS 为第一个目标平台。
 
 未完成任务与里程碑见 [docs/roadmap.md](docs/roadmap.md)。
 
@@ -24,6 +24,7 @@
 - 待办中心：汇总所有会议的待办，勾选完成，导出 `.ics` 日历
 - 语音合成：文本经 `say` 合成 16 kHz PCM，按语言选声音（同传基础）
 - 同传链路：识别 → 翻译 → 合成译文语音，只朗读成功译文（`huiyi-cli interpret`）
+- 虚拟麦克风检测：识别 BlackHole / Loopback / Soundflower，设置页显示状态与安装提示
 - 本地录音：两路 WAV 会后混成单声道、压成 `audio.m4a`，可设保留天数
 - 逐字稿点句回放：从任意一句的原声位置开始播
 - 导入音频/视频：拖进窗口或点「导入音视频」，解码后离线识别成会议记录
@@ -114,7 +115,7 @@ macOS 会弹窗要求允许「屏幕与系统录音」。开发时通常授权�
 
 ```text
 crates/huiyi-core       领域模型、设置、会议记录、AI 客户端、音频帧与重采样、模型下载、识别、VAD、实时听写、翻译、纪要、模板、发言人、声纹分人、词库、待办、同传、语音合成、录音、导入、导出
-crates/huiyi-platform   平台服务（macOS Keychain、麦克风、系统声音、音频播放）
+crates/huiyi-platform   平台服务（macOS Keychain、麦克风、系统声音、音频播放、设备检测）
 crates/huiyi-cli        命令行（模型管理、离线识别、VAD 断句、会议模拟、翻译、语音合成、导入、导出）
 src-tauri               Tauri 应用、命令、托盘
 ui                      React 界面

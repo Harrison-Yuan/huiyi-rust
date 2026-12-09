@@ -3,6 +3,7 @@ import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  AudioDevices,
   ExportResult,
   GlossaryTerm,
   MeetingState,
@@ -87,4 +88,5 @@ export const api = {
   setTodoDone: (sessionId: string, index: number, done: boolean) =>
     invoke<boolean>("set_todo_done", { sessionId, index, done }),
   exportTodos: () => invoke<ExportResult>("export_todos"),
+  audioDevices: () => invoke<AudioDevices>("audio_devices"),
 };

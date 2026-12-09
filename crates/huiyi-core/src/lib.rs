@@ -18,6 +18,7 @@ pub mod notes;
 pub mod paths;
 pub mod providers;
 pub mod record;
+pub mod routing;
 pub mod session;
 pub mod settings;
 pub mod speakers;

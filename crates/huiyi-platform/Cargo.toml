@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 huiyi-core = { path = "../huiyi-core" }
 cpal = "0.15"
+serde = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"

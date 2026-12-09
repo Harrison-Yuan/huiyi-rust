@@ -4,6 +4,7 @@ import type {
   AiProvider,
   AppInfo,
   AppSettings,
+  AudioDevices,
   GlossaryTerm,
   NoteTemplate,
   ProviderPreset,
@@ -47,6 +48,7 @@ interface Props {
   glossary: GlossaryTerm[];
   onSaveGlossaryTerm: (term: GlossaryTerm) => void;
   onDeleteGlossaryTerm: (term: string) => void;
+  devices: AudioDevices | null;
 }
 
 export function SettingsView(props: Props) {
@@ -474,6 +476,26 @@ export function SettingsView(props: Props) {
             </span>
           </div>
           {props.micError && <p className="error-text">{props.micError}</p>}
+        </section>
+
+        <section className="card">
+          <h2>虚拟麦克风</h2>
+          <p className="muted">
+            同传时把译文送进会议软件需要一块虚拟声卡（BlackHole）。这里只做检测，安装引导与默认输入切换在后续接入。
+          </p>
+          <dl className="info-list">
+            <dt>虚拟麦克风</dt>
+            <dd>{props.devices?.virtualMic ?? "未检测到"}</dd>
+            <dt>默认输入</dt>
+            <dd>{props.devices?.defaultInput ?? "—"}</dd>
+            <dt>输入设备</dt>
+            <dd>{props.devices ? `${props.devices.input.length} 个` : "—"}</dd>
+          </dl>
+          {!props.devices?.virtualMic && (
+            <p className="hint">
+              安装 BlackHole 2ch 后，会议软件才能听到同传译文。
+            </p>
+          )}
         </section>
 
         <section className="card">
