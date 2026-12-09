@@ -402,6 +402,53 @@ export function App() {
     };
   }, []);
 
+  // 全局右 Option（原生 event tap）：任意前台应用里按住说话。
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen<string>("ptt-hotkey", (event) => {
+      if (event.payload === "press") {
+        if (pttActive.current) return;
+        pttActive.current = true;
+        setPttOn(true);
+        api.pttStart().catch((reason) => {
+          pttActive.current = false;
+          setPttOn(false);
+          setError(readError(reason));
+        });
+      } else if (event.payload === "release") {
+        if (!pttActive.current) return;
+        pttActive.current = false;
+        setPttOn(false);
+        api
+          .pttRelease()
+          .then((result) => {
+            if (!result) {
+              setMessage("没有听到内容");
+              return;
+            }
+            if (result.spoke) {
+              setMessage(`同传：${result.translation ?? result.source}`);
+            } else if (!result.translation) {
+              setMessage(`翻译失败，未朗读：${result.source}`);
+            } else {
+              setMessage(`识别：${result.source}`);
+            }
+          })
+          .catch((reason) => setError(readError(reason)));
+      }
+    })
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
+
   // 把音频/视频拖进窗口直接导入。
   useEffect(() => {
     let disposed = false;

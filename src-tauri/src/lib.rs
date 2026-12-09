@@ -1490,6 +1490,21 @@ pub fn run() {
         .setup(|app| {
             app.manage(AppState::new());
             setup_tray(app)?;
+            // 全局右 Option：在任意前台应用里按住说话，前端用 ptt_start/ptt_release 响应。
+            #[cfg(target_os = "macos")]
+            {
+                let handle = app.handle().clone();
+                match huiyi_platform::hotkey::GlobalHotkey::start(move |event| {
+                    let name = match event {
+                        huiyi_platform::hotkey::TalkEvent::Press => "press",
+                        huiyi_platform::hotkey::TalkEvent::Release => "release",
+                    };
+                    let _ = handle.emit("ptt-hotkey", name);
+                }) {
+                    Ok(hotkey) => std::mem::forget(hotkey),
+                    Err(error) => eprintln!("hotkey: {error}"),
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

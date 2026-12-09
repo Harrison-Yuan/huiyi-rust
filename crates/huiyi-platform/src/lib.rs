@@ -1,6 +1,8 @@
 //! 平台服务：macOS Keychain、麦克风与系统声音采集；两路都输出 16 kHz 单声道帧。
 
 pub mod keychain;
+#[cfg(target_os = "macos")]
+pub mod hotkey;
 pub mod mic;
 pub mod player;
 pub mod routing;
