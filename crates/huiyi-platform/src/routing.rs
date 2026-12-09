@@ -1,9 +1,16 @@
-//! 音频设备枚举：给设置页看系统里有没有输入/输出设备，以及有没有虚拟麦克风。
+//! 音频设备枚举与虚拟麦克风：给设置页看设备、检测 BlackHole、切换默认输入。
 //!
-//! 判断“是不是虚拟麦克风”交给 `huiyi_core::routing`，这里只负责用 cpal 列出名字。
+//! 判断“是不是虚拟麦克风”交给 `huiyi_core::routing`，这里负责用 cpal 列设备、查驱动文件、
+//! 以及在装了 `SwitchAudioSource` 时切换/恢复默认输入。
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use huiyi_core::routing;
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::process::Command;
+
+/// BlackHole 官方下载页。
+pub const BLACKHOLE_DOWNLOAD_URL: &str = "https://existential.audio/blackhole/";
 
 /// 当前系统音频设备概况。
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -13,6 +20,17 @@ pub struct Devices {
     pub output: Vec<String>,
     pub default_input: Option<String>,
     pub virtual_mic: Option<String>,
+}
+
+/// 虚拟麦克风安装情况。
+#[derive(Clone, Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VirtualMicInfo {
+    pub installed: bool,
+    pub driver_path: Option<String>,
+    pub sha256: Option<String>,
+    /// 是否装了能切换默认输入的命令行工具。
+    pub switch_tool: bool,
 }
 
 /// 列出系统音频设备；拿不到时返回空列表。
@@ -37,5 +55,104 @@ pub fn devices() -> Devices {
         output,
         default_input,
         virtual_mic,
+    }
+}
+
+/// BlackHole 驱动可执行文件的候选路径。
+fn driver_candidates() -> Vec<PathBuf> {
+    let base = "/Library/Audio/Plug-Ins/HAL";
+    ["2ch", "16ch", "64ch"]
+        .iter()
+        .map(|channels| {
+            PathBuf::from(base)
+                .join(format!("BlackHole{channels}.driver"))
+                .join("Contents/MacOS")
+                .join(format!("BlackHole{channels}"))
+        })
+        .collect()
+}
+
+fn driver_binary() -> Option<PathBuf> {
+    driver_candidates().into_iter().find(|path| path.is_file())
+}
+
+fn sha256_file(path: &PathBuf) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(hex(&hasher.finalize()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// 是否装了能切换默认输入的命令行工具。
+pub fn switch_tool_installed() -> bool {
+    Command::new("SwitchAudioSource")
+        .arg("-c")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
+/// 汇总虚拟麦克风安装情况；有驱动文件时顺便算一下 SHA-256。
+pub fn virtual_mic_info() -> VirtualMicInfo {
+    let driver = driver_binary();
+    let detected = devices().virtual_mic.is_some();
+    VirtualMicInfo {
+        installed: driver.is_some() || detected,
+        driver_path: driver.as_ref().map(|path| path.display().to_string()),
+        sha256: driver.as_ref().and_then(sha256_file),
+        switch_tool: switch_tool_installed(),
+    }
+}
+
+/// 把默认输入切到指定设备。
+///
+/// macOS 没有稳定的系统命令直接改默认输入，这里用常见工具 `SwitchAudioSource`；
+/// 没装时给出明确错误，调用方提示用户手动切换即可。
+pub fn set_default_input(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("设备名为空".into());
+    }
+    let output = Command::new("SwitchAudioSource")
+        .args(["-t", "input", "-s", name])
+        .output()
+        .map_err(|_| {
+            "没有找到 SwitchAudioSource；请先安装它，或在「系统设置 → 声音」里手动切换默认输入。"
+                .to_string()
+        })?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr);
+        let message = message.trim();
+        return Err(if message.is_empty() {
+            format!("切换默认输入到「{name}」失败")
+        } else {
+            message.to_string()
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_formats_lowercase() {
+        assert_eq!(hex(&[0x00, 0x0f, 0xab, 0xff]), "000fabff");
+        assert_eq!(hex(&[]), "");
+    }
+
+    #[test]
+    fn driver_candidates_cover_common_channels() {
+        let names: Vec<String> = driver_candidates()
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
+        assert!(names.iter().any(|name| name.contains("BlackHole2ch")));
+        assert!(names.iter().any(|name| name.contains("BlackHole16ch")));
     }
 }

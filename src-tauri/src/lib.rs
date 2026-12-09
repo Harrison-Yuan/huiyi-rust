@@ -1082,6 +1082,34 @@ fn audio_devices() -> huiyi_platform::routing::Devices {
     huiyi_platform::routing::devices()
 }
 
+/// 虚拟麦克风安装情况：驱动路径、SHA-256、能否切换默认输入。
+#[tauri::command]
+fn virtual_mic_info() -> huiyi_platform::routing::VirtualMicInfo {
+    huiyi_platform::routing::virtual_mic_info()
+}
+
+/// 切换默认输入设备（需要 SwitchAudioSource）。
+#[tauri::command]
+fn set_default_input(name: String) -> Result<(), String> {
+    huiyi_platform::routing::set_default_input(&name)
+}
+
+/// 在浏览器打开 BlackHole 下载页。
+#[tauri::command]
+fn open_virtual_mic_download() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = std::process::Command::new("explorer");
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command
+        .arg(huiyi_platform::routing::BLACKHOLE_DOWNLOAD_URL)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开下载页：{error}"))
+}
+
 /// 合成一段文字并播放（试听用）；把 PCM 灌进虚拟麦克风留到后续。
 #[tauri::command(async)]
 fn speak_text(
@@ -1355,6 +1383,9 @@ pub fn run() {
             export_todos,
             list_voices,
             audio_devices,
+            virtual_mic_info,
+            set_default_input,
+            open_virtual_mic_download,
             speak_text,
             open_data_dir,
             create_demo_session,

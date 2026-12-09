@@ -8,6 +8,7 @@ import type {
   GlossaryTerm,
   NoteTemplate,
   ProviderPreset,
+  VirtualMicInfo,
 } from "./types";
 
 interface Props {
@@ -49,6 +50,12 @@ interface Props {
   onSaveGlossaryTerm: (term: GlossaryTerm) => void;
   onDeleteGlossaryTerm: (term: string) => void;
   devices: AudioDevices | null;
+  micInfo: VirtualMicInfo | null;
+  previousInput: string | null;
+  onRefreshDevices: () => void;
+  onOpenVirtualMicDownload: () => void;
+  onRouteToVirtualMic: () => void;
+  onRestoreInput: () => void;
 }
 
 export function SettingsView(props: Props) {
@@ -481,19 +488,67 @@ export function SettingsView(props: Props) {
         <section className="card">
           <h2>虚拟麦克风</h2>
           <p className="muted">
-            同传时把译文送进会议软件需要一块虚拟声卡（BlackHole）。这里只做检测，安装引导与默认输入切换在后续接入。
+            同传时把译文送进会议软件需要一块虚拟声卡（BlackHole）。检测到后可以把默认输入切过去，用完再恢复。
           </p>
           <dl className="info-list">
+            <dt>安装状态</dt>
+            <dd>{props.micInfo?.installed ? "已安装" : "未检测到"}</dd>
             <dt>虚拟麦克风</dt>
             <dd>{props.devices?.virtualMic ?? "未检测到"}</dd>
             <dt>默认输入</dt>
             <dd>{props.devices?.defaultInput ?? "—"}</dd>
-            <dt>输入设备</dt>
-            <dd>{props.devices ? `${props.devices.input.length} 个` : "—"}</dd>
+            <dt>切换工具</dt>
+            <dd>
+              {props.micInfo?.switchTool
+                ? "SwitchAudioSource 可用"
+                : "未安装 SwitchAudioSource"}
+            </dd>
+            {props.micInfo?.driverPath && (
+              <>
+                <dt>驱动路径</dt>
+                <dd className="mono">{props.micInfo.driverPath}</dd>
+              </>
+            )}
+            {props.micInfo?.sha256 && (
+              <>
+                <dt>驱动 SHA-256</dt>
+                <dd className="mono">{props.micInfo.sha256}</dd>
+              </>
+            )}
           </dl>
-          {!props.devices?.virtualMic && (
+
+          <div className="button-row">
+            <button className="ghost" onClick={props.onRefreshDevices}>
+              重新检测
+            </button>
+            <button className="ghost" onClick={props.onOpenVirtualMicDownload}>
+              打开 BlackHole 下载页
+            </button>
+            <button
+              className="primary"
+              onClick={props.onRouteToVirtualMic}
+              disabled={
+                !props.devices?.virtualMic || !props.micInfo?.switchTool
+              }
+            >
+              切换默认输入
+            </button>
+            {props.previousInput && (
+              <button className="ghost" onClick={props.onRestoreInput}>
+                恢复到 {props.previousInput}
+              </button>
+            )}
+          </div>
+
+          {!props.micInfo?.installed && (
             <p className="hint">
               安装 BlackHole 2ch 后，会议软件才能听到同传译文。
+            </p>
+          )}
+          {props.micInfo?.installed && !props.micInfo.switchTool && (
+            <p className="hint">
+              想一键切换默认输入，需要先安装
+              SwitchAudioSource；也可以到「系统设置 → 声音」手动切换。
             </p>
           )}
         </section>

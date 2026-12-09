@@ -281,3 +281,10 @@ export interface AudioDevices {
   defaultInput?: string | null;
   virtualMic?: string | null;
 }
+
+export interface VirtualMicInfo {
+  installed: boolean;
+  driverPath?: string | null;
+  sha256?: string | null;
+  switchTool: boolean;
+}

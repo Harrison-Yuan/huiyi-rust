@@ -24,6 +24,7 @@ import type {
   SessionGroup,
   SessionSummary,
   TranscriptLine,
+  VirtualMicInfo,
 } from "./types";
 
 type View = "records" | "live" | "todos" | "settings";
@@ -68,6 +69,8 @@ export function App() {
   const [templates, setTemplates] = useState<NoteTemplate[]>([]);
   const [glossary, setGlossary] = useState<GlossaryTerm[]>([]);
   const [devices, setDevices] = useState<AudioDevices | null>(null);
+  const [micInfo, setMicInfo] = useState<VirtualMicInfo | null>(null);
+  const [previousInput, setPreviousInput] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -109,6 +112,7 @@ export function App() {
           nextGroups,
           nextGlossary,
           nextDevices,
+          nextMicInfo,
         ] = await Promise.all([
           api.appInfo(),
           api.loadSettings(),
@@ -119,6 +123,7 @@ export function App() {
           api.listGroups(),
           api.listGlossary(),
           api.audioDevices(),
+          api.virtualMicInfo(),
         ]);
         setInfo(nextInfo);
         setSettings(nextSettings);
@@ -129,6 +134,7 @@ export function App() {
         setGroups(nextGroups);
         setGlossary(nextGlossary);
         setDevices(nextDevices);
+        setMicInfo(nextMicInfo);
         setMeetingElapsed(nextMeeting.elapsedSeconds);
         if (nextMeeting.sessionId) {
           const live = await api.getSession(nextMeeting.sessionId);
@@ -671,6 +677,48 @@ export function App() {
     api.openDataDir().catch((reason) => setError(readError(reason)));
   };
 
+  const refreshDevices = async () => {
+    try {
+      const [nextDevices, nextMicInfo] = await Promise.all([
+        api.audioDevices(),
+        api.virtualMicInfo(),
+      ]);
+      setDevices(nextDevices);
+      setMicInfo(nextMicInfo);
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const routeToVirtualMic = async () => {
+    const target = devices?.virtualMic;
+    if (!target) return;
+    try {
+      await api.setDefaultInput(target);
+      setPreviousInput(devices?.defaultInput ?? null);
+      setMessage(`默认输入已切到 ${target}`);
+      await refreshDevices();
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const restoreInput = async () => {
+    if (!previousInput) return;
+    try {
+      await api.setDefaultInput(previousInput);
+      setMessage(`默认输入已恢复到 ${previousInput}`);
+      setPreviousInput(null);
+      await refreshDevices();
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const openVirtualMicDownload = () => {
+    api.openVirtualMicDownload().catch((reason) => setError(readError(reason)));
+  };
+
   const importFile = async (path: string) => {
     setImporting(true);
     setMessage("正在导入，第一次会先加载模型…");
@@ -951,6 +999,12 @@ export function App() {
             onSaveGlossaryTerm={(term) => void saveGlossaryTerm(term)}
             onDeleteGlossaryTerm={(term) => void deleteGlossaryTerm(term)}
             devices={devices}
+            micInfo={micInfo}
+            previousInput={previousInput}
+            onRefreshDevices={() => void refreshDevices()}
+            onOpenVirtualMicDownload={openVirtualMicDownload}
+            onRouteToVirtualMic={() => void routeToVirtualMic()}
+            onRestoreInput={() => void restoreInput()}
           />
         ) : null}
 

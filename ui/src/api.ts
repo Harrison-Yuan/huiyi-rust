@@ -15,6 +15,7 @@ import type {
   SessionGroup,
   SessionSummary,
   TodoEntry,
+  VirtualMicInfo,
   VoiceInfo,
 } from "./types";
 
@@ -89,4 +90,8 @@ export const api = {
     invoke<boolean>("set_todo_done", { sessionId, index, done }),
   exportTodos: () => invoke<ExportResult>("export_todos"),
   audioDevices: () => invoke<AudioDevices>("audio_devices"),
+  virtualMicInfo: () => invoke<VirtualMicInfo>("virtual_mic_info"),
+  setDefaultInput: (name: string) =>
+    invoke<void>("set_default_input", { name }),
+  openVirtualMicDownload: () => invoke<void>("open_virtual_mic_download"),
 };
