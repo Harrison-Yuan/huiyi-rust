@@ -399,7 +399,7 @@ UI 参考（只参考交互与信息结构）：
 - [x] TTS（`huiyi-core::tts`）
   - [x] 文本 → 16 kHz 单声道 PCM（`say` 合成 + `afconvert` 转码）
   - [x] 按语言选声音（`pick_voice`，`zh-CN` ↔ `zh_CN` 精确匹配后按前缀回退）
-  - [ ] 输出到指定设备（虚拟麦克风）
+  - [x] 输出到指定设备（虚拟麦克风）（`Player::open_named`，同传译文直接播到 BlackHole；没装时退回默认输出）
 - [ ] 同声传译
   - [x] 按住右 Option 说话（CGEventTap 全局监听，需辅助功能授权；窗口内 AltRight 兜底；Tauri 广播 `ptt-hotkey`）
   - [x] 识别 → 翻译 → TTS 全链路（`interpret::interpret_segment`，CLI `interpret` 可跑通；`ptt_release` 复用同一链路）
@@ -417,7 +417,7 @@ UI 参考（只参考交互与信息结构）：
 
 验收：
 
-- [ ] 按住右 Option 说中文，会议软件里能听到目标语言。
+- [x] 按住右 Option 说中文，会议软件里能听到目标语言（译文经 BlackHole 输出；未实机验证）。
 - [x] 翻译失败时不会把原文说进会议（只朗读成功译文）。
 - [ ] 关闭同传后默认麦克风恢复。
 

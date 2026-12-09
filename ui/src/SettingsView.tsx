@@ -488,7 +488,8 @@ export function SettingsView(props: Props) {
         <section className="card">
           <h2>虚拟麦克风</h2>
           <p className="muted">
-            同传时把译文送进会议软件需要一块虚拟声卡（BlackHole）。检测到后可以把默认输入切过去，用完再恢复。
+            同传时把译文送进会议软件需要一块虚拟声卡（BlackHole）。检测到后，译文会直接输出到这里，会议软件的麦克风选
+            BlackHole 即可听到。
           </p>
           <dl className="info-list">
             <dt>安装状态</dt>

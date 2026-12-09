@@ -36,16 +36,30 @@ pub struct Player {
 impl Player {
     /// 打开默认输出设备；没有设备时返回错误，界面提示即可。
     pub fn open() -> Result<Self, String> {
+        Self::open_named(None)
+    }
+
+    /// 打开指定名字的输出设备（例如 BlackHole）；找不到时退回默认设备。
+    pub fn open_named(name: Option<&str>) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
         let position_ms = Arc::new(AtomicU64::new(0));
         let playing = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let device_name = name.map(str::to_string);
 
         let thread_position = Arc::clone(&position_ms);
         let thread_playing = Arc::clone(&playing);
         let join = thread::Builder::new()
             .name("huiyi-player".into())
-            .spawn(move || run(receiver, thread_position, thread_playing, ready_tx))
+            .spawn(move || {
+                run(
+                    receiver,
+                    thread_position,
+                    thread_playing,
+                    ready_tx,
+                    device_name,
+                )
+            })
             .map_err(|error| format!("无法启动播放线程：{error}"))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
@@ -109,14 +123,30 @@ impl Drop for Player {
     }
 }
 
+fn device_matches(device: &cpal::Device, want: &str) -> bool {
+    let Ok(name) = device.name() else {
+        return false;
+    };
+    name == want || name.to_ascii_lowercase().contains(&want.to_ascii_lowercase())
+}
+
 fn run(
     receiver: Receiver<Command>,
     position_ms: Arc<AtomicU64>,
     playing: Arc<AtomicBool>,
     ready: SyncSender<Result<(), String>>,
+    device_name: Option<String>,
 ) {
     let host = cpal::default_host();
-    let Some(device) = host.default_output_device() else {
+    let device = match device_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        Some(name) => host
+            .output_devices()
+            .ok()
+            .and_then(|iter| iter.into_iter().find(|device| device_matches(device, name)))
+            .or_else(|| host.default_output_device()),
+        None => host.default_output_device(),
+    };
+    let Some(device) = device else {
         let _ = ready.send(Err("没有可用的音频输出设备".into()));
         return;
     };

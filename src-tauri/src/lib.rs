@@ -42,6 +42,8 @@ pub struct AppState {
     pub speech: Arc<Mutex<Option<SegmentEngine>>>,
     /// 点句回放用；第一次播放时才打开输出设备。
     pub player: Mutex<Option<Player>>,
+    /// 同传译文输出：优先播到虚拟麦克风，让会议软件听到。
+    pub ptt_player: Mutex<Option<Player>>,
     /// 按住说话的同传采集；松开或取消后清空。
     pub ptt: Mutex<Option<PttSession>>,
 }
@@ -93,6 +95,7 @@ impl AppState {
             meeting: Arc::new(Mutex::new(None)),
             speech: Arc::new(Mutex::new(speech)),
             player: Mutex::new(None),
+            ptt_player: Mutex::new(None),
             ptt: Mutex::new(None),
         }
     }
@@ -1131,10 +1134,11 @@ struct InterpretResult {
     spoke: bool,
 }
 
-/// 把译文合成成 PCM 并播到默认输出设备；接虚拟麦克风时改这里。
+/// 把译文合成成 PCM 并播到指定输出设备；`device` 为虚拟麦克风时会议软件能听到。
 struct TtsSpeaker<'a> {
     player: &'a Mutex<Option<Player>>,
     voice: Option<String>,
+    device: Option<String>,
 }
 
 impl Speaker for TtsSpeaker<'_> {
@@ -1145,7 +1149,7 @@ impl Speaker for TtsSpeaker<'_> {
             .lock()
             .map_err(|_| "播放器被占用".to_string())?;
         if guard.is_none() {
-            *guard = Some(Player::open()?);
+            *guard = Some(Player::open_named(self.device.as_deref())?);
         }
         let player = guard.as_ref().expect("播放器刚打开");
         player.play(samples, rate, 0.0)
@@ -1213,6 +1217,11 @@ fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, St
             return Ok(None);
         }
     }
+    if let Ok(guard) = state.ptt_player.lock() {
+        if guard.as_ref().map(Player::is_playing).unwrap_or(false) {
+            return Ok(None);
+        }
+    }
 
     let settings = state
         .settings
@@ -1261,9 +1270,12 @@ fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, St
 
     let voice =
         huiyi_core::tts::pick_voice(&huiyi_core::tts::voices(), &dst_lang).map(|v| v.name.clone());
+    // 装了虚拟麦克风就播过去，让会议软件听到译文；否则退回默认输出。
+    let device = huiyi_platform::routing::devices().virtual_mic;
     let speaker = TtsSpeaker {
-        player: &state.player,
+        player: &state.ptt_player,
         voice,
+        device,
     };
     let outcome = interpret::interpret_segment(
         &samples,
