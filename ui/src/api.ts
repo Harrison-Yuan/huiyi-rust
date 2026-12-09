@@ -6,6 +6,7 @@ import type {
   AudioDevices,
   ExportResult,
   GlossaryTerm,
+  InterpretResult,
   MeetingState,
   MeetingStatus,
   NoteTemplate,
@@ -94,4 +95,7 @@ export const api = {
   setDefaultInput: (name: string) =>
     invoke<void>("set_default_input", { name }),
   openVirtualMicDownload: () => invoke<void>("open_virtual_mic_download"),
+  pttStart: () => invoke<void>("ptt_start"),
+  pttCancel: () => invoke<void>("ptt_cancel"),
+  pttRelease: () => invoke<InterpretResult | null>("ptt_release"),
 };

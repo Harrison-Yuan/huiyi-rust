@@ -1415,5 +1415,20 @@ select:focus {
   text-decoration: underline;
 }
 
+.ptt-badge {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  padding: 9px 16px;
+  border-radius: 999px;
+  background: rgba(30, 34, 53, 0.92);
+  color: #fff;
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  box-shadow: 0 10px 26px rgba(30, 34, 53, 0.3);
+  z-index: 40;
+}
+
 
 

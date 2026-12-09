@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { LiveView } from "./LiveView";
@@ -71,6 +71,8 @@ export function App() {
   const [devices, setDevices] = useState<AudioDevices | null>(null);
   const [micInfo, setMicInfo] = useState<VirtualMicInfo | null>(null);
   const [previousInput, setPreviousInput] = useState<string | null>(null);
+  const [pttOn, setPttOn] = useState(false);
+  const pttActive = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -344,6 +346,61 @@ export function App() {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [playingLineId]);
+
+  // 按住右 Option 做同传：识别 → 翻译 → 朗读。
+  useEffect(() => {
+    const down = (event: KeyboardEvent) => {
+      if (event.code !== "AltRight" || pttActive.current) return;
+      event.preventDefault();
+      pttActive.current = true;
+      setPttOn(true);
+      api.pttStart().catch((reason) => {
+        pttActive.current = false;
+        setPttOn(false);
+        setError(readError(reason));
+      });
+    };
+    const release = () => {
+      if (!pttActive.current) return;
+      pttActive.current = false;
+      setPttOn(false);
+      api
+        .pttRelease()
+        .then((result) => {
+          if (!result) {
+            setMessage("没有听到内容");
+            return;
+          }
+          if (result.spoke) {
+            setMessage(`同传：${result.translation ?? result.source}`);
+          } else if (!result.translation) {
+            setMessage(`翻译失败，未朗读：${result.source}`);
+          } else {
+            setMessage(`识别：${result.source}`);
+          }
+        })
+        .catch((reason) => setError(readError(reason)));
+    };
+    const up = (event: KeyboardEvent) => {
+      if (event.code !== "AltRight") return;
+      event.preventDefault();
+      release();
+    };
+    const blur = () => {
+      if (!pttActive.current) return;
+      pttActive.current = false;
+      setPttOn(false);
+      api.pttCancel().catch(() => {});
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", blur);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", blur);
+    };
+  }, []);
 
   // 把音频/视频拖进窗口直接导入。
   useEffect(() => {
@@ -1007,6 +1064,10 @@ export function App() {
             onRestoreInput={() => void restoreInput()}
           />
         ) : null}
+
+        {pttOn && (
+          <div className="ptt-badge">同传收音中… 松开右 Option 结束</div>
+        )}
 
         {message && (
           <div className="toast">

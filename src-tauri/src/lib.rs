@@ -4,6 +4,7 @@ use huiyi_core::audio::AudioFrame;
 use huiyi_core::export::{self, ExportFormat};
 use huiyi_core::glossary::{Glossary, Term};
 use huiyi_core::import::{self, ImportOptions};
+use huiyi_core::interpret::{self, Speaker};
 use huiyi_core::keys::KeyStore;
 use huiyi_core::listen::{ListenEngine, SegmentEngine, SpeechSegment};
 use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions, MeetingState};
@@ -18,7 +19,7 @@ use huiyi_core::session::{
 use huiyi_core::settings::{AiProvider, AppSettings};
 use huiyi_core::speakers::{self, VoiceInfo};
 use huiyi_core::templates::{NoteTemplate, TemplateStore};
-use huiyi_core::translate::{AiConfig, Translator};
+use huiyi_core::translate::{AiConfig, Kind, Translator};
 use huiyi_platform::{
     KeychainStore, MicEvent, MicMonitor, Player, SystemAudioEvent, SystemAudioMonitor,
     PLATFORM_NAME,
@@ -41,7 +42,18 @@ pub struct AppState {
     pub speech: Arc<Mutex<Option<SegmentEngine>>>,
     /// 点句回放用；第一次播放时才打开输出设备。
     pub player: Mutex<Option<Player>>,
+    /// 按住说话的同传采集；松开或取消后清空。
+    pub ptt: Mutex<Option<PttSession>>,
 }
+
+/// 一次按住说话采集：麦克风监听线程 + 累积的 16 kHz 单声道样本。
+pub struct PttSession {
+    monitor: MicMonitor,
+    buffer: Arc<Mutex<Vec<f32>>>,
+}
+
+/// 按住说话最多累积 30 秒，避免按键卡住时无限增长。
+const PTT_MAX_SAMPLES: usize = 16_000 * 30;
 
 impl AppState {
     fn new() -> Self {
@@ -81,6 +93,7 @@ impl AppState {
             meeting: Arc::new(Mutex::new(None)),
             speech: Arc::new(Mutex::new(speech)),
             player: Mutex::new(None),
+            ptt: Mutex::new(None),
         }
     }
 }
@@ -1110,6 +1123,162 @@ fn open_virtual_mic_download() -> Result<(), String> {
         .map_err(|error| format!("无法打开下载页：{error}"))
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InterpretResult {
+    source: String,
+    translation: Option<String>,
+    spoke: bool,
+}
+
+/// 把译文合成成 PCM 并播到默认输出设备；接虚拟麦克风时改这里。
+struct TtsSpeaker<'a> {
+    player: &'a Mutex<Option<Player>>,
+    voice: Option<String>,
+}
+
+impl Speaker for TtsSpeaker<'_> {
+    fn speak(&self, text: &str) -> Result<(), String> {
+        let (samples, rate) = huiyi_core::tts::synth_to_pcm(text, self.voice.as_deref())?;
+        let mut guard = self
+            .player
+            .lock()
+            .map_err(|_| "播放器被占用".to_string())?;
+        if guard.is_none() {
+            *guard = Some(Player::open()?);
+        }
+        let player = guard.as_ref().expect("播放器刚打开");
+        player.play(samples, rate, 0.0)
+    }
+}
+
+/// 按住说话：开始采集麦克风。
+#[tauri::command]
+fn ptt_start(state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.ptt.lock().map_err(|_| "同传被占用".to_string())?;
+    if guard.is_some() {
+        return Ok(());
+    }
+    let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let sink = Arc::clone(&buffer);
+    let monitor = MicMonitor::start(move |event| {
+        if let MicEvent::Frame(frame) = event {
+            if let Ok(mut samples) = sink.lock() {
+                if samples.len() < PTT_MAX_SAMPLES {
+                    let room = PTT_MAX_SAMPLES - samples.len();
+                    let take = room.min(frame.samples.len());
+                    samples.extend_from_slice(&frame.samples[..take]);
+                }
+            }
+        }
+    })?;
+    *guard = Some(PttSession { monitor, buffer });
+    Ok(())
+}
+
+/// 取消这次采集，不朗读。
+#[tauri::command]
+fn ptt_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut guard) = state.ptt.lock() {
+        if let Some(mut session) = guard.take() {
+            session.monitor.stop();
+        }
+    }
+    Ok(())
+}
+
+/// 松开说话：识别 → 翻译 → 朗读；正在播放时跳过，避免自回声。
+#[tauri::command(async)]
+fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, String> {
+    let session = {
+        let mut guard = state.ptt.lock().map_err(|_| "同传被占用".to_string())?;
+        guard.take()
+    };
+    let Some(mut session) = session else {
+        return Ok(None);
+    };
+    session.monitor.stop();
+    let samples = {
+        let mut buffer = session
+            .buffer
+            .lock()
+            .map_err(|_| "采集缓冲被占用".to_string())?;
+        std::mem::take(&mut *buffer)
+    };
+    if samples.is_empty() {
+        return Ok(None);
+    }
+    if let Ok(guard) = state.player.lock() {
+        if guard.as_ref().map(Player::is_playing).unwrap_or(false) {
+            return Ok(None);
+        }
+    }
+
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let models = ModelStore::from_paths();
+    let model = AsrModel::parse(&settings.asr_model);
+    if !models.is_ready(model) {
+        return Err(format!(
+            "{} 的本地模型尚未下载，请先运行 huiyi-cli models",
+            model.display_name()
+        ));
+    }
+    let language = settings.asr_language.trim();
+    let recognizer = huiyi_core::asr::Recognizer::create(
+        &models,
+        model,
+        4,
+        if language.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(language)
+        },
+    )
+    .map_err(|error| error.to_string())?;
+
+    let dst_lang = if settings.target.eq_ignore_ascii_case("auto") {
+        "zh-CN".to_string()
+    } else {
+        settings.target.clone()
+    };
+    let src_lang = if language.eq_ignore_ascii_case("auto") {
+        "auto".to_string()
+    } else {
+        language.to_string()
+    };
+    let key = settings
+        .active_provider()
+        .and_then(|provider| state.keys.read(&provider.id).ok().flatten());
+    let ai = settings.active_provider().map(|provider| AiConfig {
+        provider: provider.clone(),
+        key,
+    });
+    let translator = Translator::new(settings.machine_translator.clone(), ai);
+
+    let voice =
+        huiyi_core::tts::pick_voice(&huiyi_core::tts::voices(), &dst_lang).map(|v| v.name.clone());
+    let speaker = TtsSpeaker {
+        player: &state.player,
+        voice,
+    };
+    let outcome = interpret::interpret_segment(
+        &samples,
+        false,
+        |buffer| Some(recognizer.recognize(buffer).text),
+        |text| translator.translate(text, &src_lang, &dst_lang, Kind::Sentence, None),
+        &speaker,
+    )?;
+    Ok(outcome.map(|outcome| InterpretResult {
+        source: outcome.source,
+        translation: outcome.translation,
+        spoke: outcome.spoke,
+    }))
+}
+
 /// 合成一段文字并播放（试听用）；把 PCM 灌进虚拟麦克风留到后续。
 #[tauri::command(async)]
 fn speak_text(
@@ -1386,6 +1555,9 @@ pub fn run() {
             virtual_mic_info,
             set_default_input,
             open_virtual_mic_download,
+            ptt_start,
+            ptt_cancel,
+            ptt_release,
             speak_text,
             open_data_dir,
             create_demo_session,

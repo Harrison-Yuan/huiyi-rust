@@ -401,10 +401,10 @@ UI 参考（只参考交互与信息结构）：
   - [x] 按语言选声音（`pick_voice`，`zh-CN` ↔ `zh_CN` 精确匹配后按前缀回退）
   - [ ] 输出到指定设备（虚拟麦克风）
 - [ ] 同声传译
-  - [ ] 按住右 Option 说话
-  - [x] 识别 → 翻译 → TTS 全链路（`interpret::interpret_segment`，CLI `interpret` 可跑通）
+  - [ ] 按住右 Option 说话（已实现窗口内 AltRight + `ptt_start/ptt_release` 采集链路；全局监听待接 Accessibility event tap）
+  - [x] 识别 → 翻译 → TTS 全链路（`interpret::interpret_segment`，CLI `interpret` 可跑通；`ptt_release` 复用同一链路）
   - [x] 不朗读未翻译文本（`interpret::spoken_text` / `speak_translation`：无译文、空译文、原文不读）
-  - [ ] 监听播放防自回声（`interpret_segment` 已支持 `muted` 跳过，待接播放状态）
+  - [x] 监听播放防自回声（`ptt_release` 在播放器正在播放时直接跳过；`interpret_segment` 的 `muted` 亦可用）
 - [x] 虚拟麦克风
   - [x] BlackHole 2ch 检测（`huiyi_core::routing` 名字匹配 + `huiyi_platform::routing` 枚举设备，设置页可见）
   - [x] 安装引导、SHA-256 校验（设置页「打开 BlackHole 下载页」；装了驱动时显示路径与 SHA-256）
@@ -428,6 +428,7 @@ UI 参考（只参考交互与信息结构）：
 - 96 个 core 单测通过（M7 新增：按语言选声音、只朗读译文、全链路编排与防自回声跳过）。
 - 虚拟麦克风检测：`huiyi_core::routing` 名字匹配单测覆盖 BlackHole/Loopback/Soundflower 与无设备；`huiyi_platform::routing` 用 cpal 枚举设备，设置页展示状态。
 - 虚拟麦克风安装与切换：设置页可打开 BlackHole 下载页；装了驱动时显示路径与 SHA-256；`SwitchAudioSource` 可用时可切换默认输入并恢复（环境未装 BlackHole，切换分支未实机验证）。
+- 按住说话同传：新增 `ptt_start/ptt_cancel/ptt_release`，采集麦克风 → 识别 → 翻译 → `say` 朗读；窗口内右 Option 触发；播放中跳过防自回声。编译通过，未在真实会议软件里实机验证。
 - `cargo check --workspace` 通过。
 
 参考：`SpeakEngine.cs`、`MicRouting.cs`、`VoiceClone.cs`、`VoiceLibrary.cs`。

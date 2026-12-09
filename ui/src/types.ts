@@ -288,3 +288,9 @@ export interface VirtualMicInfo {
   sha256?: string | null;
   switchTool: boolean;
 }
+
+export interface InterpretResult {
+  source: string;
+  translation?: string | null;
+  spoke: boolean;
+}
