@@ -6,6 +6,7 @@ use huiyi_core::asr::{read_wave_16k, Recognizer, SAMPLE_RATE};
 use huiyi_core::audio::{AudioFrame, AudioSource};
 use huiyi_core::export::{self, ExportFormat};
 use huiyi_core::import::{self, ImportOptions};
+use huiyi_core::interpret::{self, Speaker};
 use huiyi_core::listen::{ChannelListener, ListenEngine, ListenEvent, SpeechSegment};
 use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
@@ -18,6 +19,7 @@ use huiyi_core::vad::VadOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Mutex;
 use std::time::Instant;
 
 fn main() -> ExitCode {
@@ -46,6 +48,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "export" => cmd_export(&args[1..]),
         "say" | "tts" => cmd_say(&args[1..]),
         "voices" => cmd_voices(),
+        "interpret" => cmd_interpret(&args[1..]),
         "vad" | "segments" => cmd_vad(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
@@ -86,6 +89,10 @@ fn print_usage() {
       用系统 TTS 合成一段语音；--out 写成 WAV，否则只报告时长
   huiyi-cli voices
       列出系统可用的朗读声音
+  huiyi-cli interpret <wav> [--model <id>] [--language <code>] [--threads <n>]
+                      [--source <code>] [--target <code>] [--engine <id>]
+                      [--voice <name>] [--out <path>]
+      把一段语音跑完「识别 → 翻译 → 合成译文语音」，验证同传链路
 
 模型 id：sensevoice（默认）、whisper-base、whisper-small
 语言：auto（默认）或 zh、en、ja、ko、yue 等
@@ -656,13 +663,8 @@ fn cmd_translate(args: &[String]) -> Result<(), String> {
     }
 }
 
-fn cmd_say(args: &[String]) -> Result<(), String> {
-    let options = parse_options(args)?;
-    let text = options.positional.join(" ");
-    if text.trim().is_empty() {
-        return Err("需要给出要朗读的文字".into());
-    }
-    let voice = match options.voice.clone() {
+fn resolve_voice(options: &Options) -> Option<String> {
+    match options.voice.clone() {
         Some(name) => Some(name),
         None => {
             let lang = options.language.trim();
@@ -672,7 +674,16 @@ fn cmd_say(args: &[String]) -> Result<(), String> {
                 tts::pick_voice(&tts::voices(), lang).map(|found| found.name.clone())
             }
         }
-    };
+    }
+}
+
+fn cmd_say(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let text = options.positional.join(" ");
+    if text.trim().is_empty() {
+        return Err("需要给出要朗读的文字".into());
+    }
+    let voice = resolve_voice(&options);
     let (samples, rate) = tts::synth_to_pcm(&text, voice.as_deref())?;
     let seconds = samples.len() as f64 / rate as f64;
     match options.out.as_deref() {
@@ -701,6 +712,88 @@ fn cmd_voices() -> Result<(), String> {
     }
     for voice in voices {
         println!("{:<24} {}", voice.lang, voice.name);
+    }
+    Ok(())
+}
+
+/// 把要朗读的译文合成成 PCM 攒起来，交给 CLI 写文件或报告时长。
+struct SynthSpeaker {
+    voice: Option<String>,
+    played: Mutex<Option<(Vec<f32>, u32)>>,
+}
+
+impl Speaker for SynthSpeaker {
+    fn speak(&self, text: &str) -> Result<(), String> {
+        let pcm = tts::synth_to_pcm(text, self.voice.as_deref())?;
+        *self.played.lock().unwrap() = Some(pcm);
+        Ok(())
+    }
+}
+
+fn cmd_interpret(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let wav = options
+        .positional
+        .first()
+        .ok_or("需要给出一个 WAV 文件路径")?;
+    let path = Path::new(wav);
+    if !path.is_file() {
+        return Err(format!("找不到文件：{wav}"));
+    }
+
+    let store = ModelStore::from_paths();
+    ensure_models(&store, &options)?;
+    let recognizer = Recognizer::create(
+        &store,
+        options.model,
+        options.threads,
+        Some(options.language.as_str()),
+    )
+    .map_err(|error| error.to_string())?;
+    let samples = read_wave_16k(path).map_err(|error| error.to_string())?;
+
+    let translator = Translator::new(options.engine.trim(), None);
+    let source = options.source.trim().to_string();
+    let target = options.target.trim().to_string();
+    let speaker = SynthSpeaker {
+        voice: resolve_voice(&options),
+        played: Mutex::new(None),
+    };
+
+    let started = Instant::now();
+    let outcome = interpret::interpret_segment(
+        &samples,
+        false,
+        |buffer| Some(recognizer.recognize(buffer).text),
+        |text| translator.translate(text, &source, &target, Kind::Sentence, None),
+        &speaker,
+    )?;
+    let Some(outcome) = outcome else {
+        println!("没有识别到可翻译的内容（{} ms）", started.elapsed().as_millis());
+        return Ok(());
+    };
+    println!("原文：{}", outcome.source);
+    match outcome.translation.as_deref() {
+        Some(text) => println!("译文：{text}"),
+        None => println!("译文：（翻译失败，未朗读）"),
+    }
+    if !outcome.spoke {
+        return Ok(());
+    }
+
+    let Some((pcm, rate)) = speaker.played.lock().unwrap().take() else {
+        return Ok(());
+    };
+    let seconds = pcm.len() as f64 / rate as f64;
+    match options.out.as_deref() {
+        Some(out) => {
+            let out = Path::new(out);
+            let mut writer = WavWriter::create(out).map_err(|error| error.to_string())?;
+            writer.write(&pcm).map_err(|error| error.to_string())?;
+            writer.finish().map_err(|error| error.to_string())?;
+            println!("已合成 {seconds:.2} 秒译文语音，写到 {}", out.display());
+        }
+        None => println!("已合成 {seconds:.2} 秒译文语音"),
     }
     Ok(())
 }

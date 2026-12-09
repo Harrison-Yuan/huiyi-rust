@@ -402,9 +402,9 @@ UI 参考（只参考交互与信息结构）：
   - [ ] 输出到指定设备（虚拟麦克风）
 - [ ] 同声传译
   - [ ] 按住右 Option 说话
-  - [ ] 识别 → 翻译 → TTS 全链路
+  - [x] 识别 → 翻译 → TTS 全链路（`interpret::interpret_segment`，CLI `interpret` 可跑通）
   - [x] 不朗读未翻译文本（`interpret::spoken_text` / `speak_translation`：无译文、空译文、原文不读）
-  - [ ] 监听播放防自回声
+  - [ ] 监听播放防自回声（`interpret_segment` 已支持 `muted` 跳过，待接播放状态）
 - [ ] 虚拟麦克风
   - [ ] BlackHole 2ch 检测
   - [ ] 安装引导、SHA-256 校验
@@ -424,7 +424,8 @@ UI 参考（只参考交互与信息结构）：
 验证记录（2026-12-08）：
 
 - `huiyi-cli voices` 能列出系统朗读声音；`huiyi-cli say "…" --lang zh-CN --out x.wav` 合成约 3 秒、95 KB 的 16 kHz WAV。
-- 94 个 core 单测通过（M7 新增：按语言选声音、只朗读译文/空译文与原文不读）。
+- `huiyi-cli interpret 语音.wav --source zh --target en --out x.wav` 跑通识别→翻译→合成：识别「你好，这是一段语音合程测试。」→ 译文「Hello, this is a speech integration test.」→ 合成 3.53 秒译文语音。
+- 96 个 core 单测通过（M7 新增：按语言选声音、只朗读译文、全链路编排与防自回声跳过）。
 - `cargo check --workspace` 通过。
 
 参考：`SpeakEngine.cs`、`MicRouting.cs`、`VoiceClone.cs`、`VoiceLibrary.cs`。
