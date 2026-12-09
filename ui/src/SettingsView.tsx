@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { api } from "./api";
 import type {
   AiProvider,
   AppInfo,
@@ -9,6 +10,9 @@ import type {
   NoteTemplate,
   ProviderPreset,
   VirtualMicInfo,
+  VoiceCloneKeyStatus,
+  VoiceCloneProvider,
+  VoiceCloneSettings,
 } from "./types";
 
 interface Props {
@@ -555,6 +559,10 @@ export function SettingsView(props: Props) {
         </section>
 
         <section className="card">
+          <VoiceCloneCard />
+        </section>
+
+        <section className="card">
           <h2>状态</h2>
           <dl className="info-list">
             <dt>平台</dt>
@@ -574,6 +582,331 @@ export function SettingsView(props: Props) {
         </section>
       </div>
     </div>
+  );
+}
+
+function VoiceCloneCard() {
+  const [providers, setProviders] = useState<VoiceCloneProvider[]>([]);
+  const [clone, setClone] = useState<VoiceCloneSettings | null>(null);
+  const [keyStatus, setKeyStatus] = useState<VoiceCloneKeyStatus | null>(null);
+  const [keyInput, setKeyInput] = useState("");
+  const [sampleText, setSampleText] = useState("");
+  const [voiceId, setVoiceId] = useState("");
+  const [recording, setRecording] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([
+      api.voiceCloneProviders(),
+      api.voiceCloneDefaultSampleText(),
+      api.voiceCloneSettings(),
+    ])
+      .then(([list, text, settings]) => {
+        if (!alive) return;
+        setProviders(list);
+        setSampleText(text);
+        setClone(settings);
+        setVoiceId(settings.voiceIds[settings.provider] ?? "");
+      })
+      .catch((reason) => {
+        if (alive) setError(String(reason));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const providerId = clone?.provider;
+
+  useEffect(() => {
+    if (!providerId) return;
+    let alive = true;
+    api
+      .voiceCloneKeyStatus(providerId)
+      .then((status) => {
+        if (alive) setKeyStatus(status);
+      })
+      .catch(() => {
+        if (alive) setKeyStatus(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [providerId]);
+
+  if (!clone) {
+    return (
+      <>
+        <h2>我的声音</h2>
+        <p className="muted">正在读取音色设置…</p>
+        {error && <p className="error-text">{error}</p>}
+      </>
+    );
+  }
+
+  const provider = providers.find((item) => item.id === clone.provider);
+  const keyText = keyStatus?.saved
+    ? "已保存独立密钥"
+    : keyStatus?.reusedFromAi
+      ? "复用同平台 AI 服务的密钥"
+      : "还没有密钥";
+
+  const patch = (next: VoiceCloneSettings) => {
+    setClone(next);
+    setError(null);
+    api
+      .saveVoiceCloneSettings(next)
+      .catch((reason) => setError(String(reason)));
+  };
+
+  const saveKey = async () => {
+    const key = keyInput.trim();
+    if (!key) return;
+    setBusy("正在保存密钥…");
+    setError(null);
+    try {
+      await api.saveVoiceCloneKey(clone.provider, key);
+      setKeyInput("");
+      setKeyStatus(await api.voiceCloneKeyStatus(clone.provider));
+      setMessage("密钥已保存到 Keychain");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const deleteKey = async () => {
+    setBusy("正在删除密钥…");
+    setError(null);
+    try {
+      await api.deleteVoiceCloneKey(clone.provider);
+      setKeyStatus(await api.voiceCloneKeyStatus(clone.provider));
+      setMessage("已删除这个平台的独立密钥");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const enroll = async () => {
+    if (!recording) {
+      setError(null);
+      setMessage(null);
+      setBusy("正在打开麦克风…");
+      try {
+        await api.voiceSampleStart();
+        setRecording(true);
+        setMessage("正在录制参考朗读，读完后点「停止并复刻」。");
+      } catch (reason) {
+        setError(String(reason));
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
+    setBusy("正在上传并复刻音色…");
+    setError(null);
+    try {
+      const sample = await api.voiceSampleStop();
+      setRecording(false);
+      if (!sample) {
+        setMessage(null);
+        return;
+      }
+      setMessage(`录到 ${sample.seconds.toFixed(1)} 秒，正在复刻…`);
+      const id = await api.voiceCloneEnroll(
+        clone.provider,
+        sample.path,
+        provider?.needsSampleText ? sampleText : null,
+      );
+      setClone({
+        ...clone,
+        enabled: true,
+        voiceIds: { ...clone.voiceIds, [clone.provider]: id },
+      });
+      setVoiceId(id);
+      setKeyStatus(await api.voiceCloneKeyStatus(clone.provider));
+      setMessage(`复刻成功：${id}。点「试听我的声音」确认效果。`);
+    } catch (reason) {
+      setRecording(false);
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cancelRecord = async () => {
+    await api.voiceSampleCancel().catch(() => undefined);
+    setRecording(false);
+    setMessage(null);
+  };
+
+  const preview = async () => {
+    setBusy("正在合成试听…");
+    setError(null);
+    try {
+      await api.previewCloneVoice(sampleText || null);
+      setMessage("正在播放复刻音色");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      <div className="card-head">
+        <h2>我的声音</h2>
+        <span
+          className={`pill ${
+            keyStatus?.saved || keyStatus?.reusedFromAi ? "green" : ""
+          }`}
+        >
+          {keyText}
+        </span>
+      </div>
+      <p className="muted">
+        同传时用自己的声音朗读译文：录一段参考朗读上传到云端复刻音色。密钥只写入
+        macOS Keychain，声音样本只留在这台电脑上。
+      </p>
+
+      <Toggle
+        label="用我的声音朗读译文"
+        hint="复刻成功后默认开启；云端合成失败时自动退回系统声音。"
+        checked={clone.enabled}
+        onChange={(value) => patch({ ...clone, enabled: value })}
+      />
+
+      <Field label="平台">
+        <select
+          value={clone.provider}
+          onChange={(event) => {
+            const id = event.target.value;
+            setVoiceId(clone.voiceIds[id] ?? "");
+            patch({ ...clone, provider: id });
+          }}
+        >
+          {providers.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+
+      <Field label="模型">
+        <select
+          value={clone.models[clone.provider] ?? provider?.models[0] ?? ""}
+          onChange={(event) =>
+            patch({
+              ...clone,
+              models: { ...clone.models, [clone.provider]: event.target.value },
+            })
+          }
+        >
+          {(provider?.models ?? []).map((model) => (
+            <option key={model} value={model}>
+              {model}
+            </option>
+          ))}
+        </select>
+      </Field>
+
+      {provider?.keyUrl && (
+        <p className="hint mono">获取密钥：{provider.keyUrl}</p>
+      )}
+
+      <Field label="API Key">
+        <input
+          type="password"
+          value={keyInput}
+          onChange={(event) => setKeyInput(event.target.value)}
+          placeholder={
+            keyStatus?.saved
+              ? "已保存，输入新 key 可替换"
+              : "粘贴这个平台的 API Key"
+          }
+          spellCheck={false}
+        />
+      </Field>
+      <div className="button-row">
+        <button
+          className="ghost"
+          onClick={saveKey}
+          disabled={!!busy || !keyInput.trim()}
+        >
+          保存密钥
+        </button>
+        <button
+          className="ghost"
+          onClick={deleteKey}
+          disabled={!!busy || !keyStatus?.saved}
+        >
+          删除密钥
+        </button>
+      </div>
+
+      <Field label="参考朗读文本">
+        <textarea
+          value={sampleText}
+          onChange={(event) => setSampleText(event.target.value)}
+          rows={3}
+        />
+      </Field>
+      <p className="hint">
+        安静环境下朗读 10~15 秒后点「停止并复刻」，会自动上传并填入音色 ID。
+      </p>
+
+      <Field label="音色 ID">
+        <input
+          value={voiceId}
+          onChange={(event) => setVoiceId(event.target.value)}
+          onBlur={() =>
+            patch({
+              ...clone,
+              voiceIds: {
+                ...clone.voiceIds,
+                [clone.provider]: voiceId.trim(),
+              },
+            })
+          }
+          placeholder="复刻后自动填入，也可粘贴已有音色 ID"
+          spellCheck={false}
+        />
+      </Field>
+
+      <div className="button-row">
+        <button
+          className={recording ? "ghost" : "primary"}
+          onClick={enroll}
+          disabled={!!busy}
+        >
+          {recording ? "停止并复刻" : "录制复刻"}
+        </button>
+        {recording && (
+          <button className="ghost" onClick={cancelRecord} disabled={!!busy}>
+            取消录制
+          </button>
+        )}
+        <button
+          className="ghost"
+          onClick={preview}
+          disabled={!!busy || !voiceId.trim()}
+        >
+          试听我的声音
+        </button>
+      </div>
+
+      {busy && <p className="hint">{busy}</p>}
+      {message && <p className="hint">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </>
   );
 }
 

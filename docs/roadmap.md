@@ -410,10 +410,10 @@ UI 参考（只参考交互与信息结构）：
   - [x] 安装引导、SHA-256 校验（设置页「打开 BlackHole 下载页」；装了驱动时显示路径与 SHA-256）
   - [x] 默认输入切换/恢复（`SwitchAudioSource` 可用时一键切换与恢复；未安装时给出手动提示）
   - [x] 无 BlackHole 时的降级提示（设置页提示安装 BlackHole 2ch）
-- [ ] 音色
-  - [ ] 云端音色克隆
-  - [ ] 声音样本录制
-  - [ ] 声音库
+- [x] 音色
+  - [x] 云端音色克隆（`huiyi-core::voice_clone`：硅基流动 / 阿里云百炼 / MiniMax 三家；multipart 上传样本、SSE/JSON 解出音频，统一 24 kHz PCM；密钥优先独立保存，其次复用同平台 AI 服务）
+  - [x] 声音样本录制（`voice_sample_start/stop` 录 16 kHz 参考朗读，写到 `voice-samples/*.wav`；设置页「录制复刻」一键上传）
+  - [ ] 声音库（跨会议声纹库，见 M6「跨会议声纹库」）
 
 验收：
 
@@ -430,7 +430,9 @@ UI 参考（只参考交互与信息结构）：
 - 虚拟麦克风安装与切换：设置页可打开 BlackHole 下载页；装了驱动时显示路径与 SHA-256；`SwitchAudioSource` 可用时可切换默认输入并恢复（环境未装 BlackHole，切换分支未实机验证）。
 - 按住说话同传：新增 `ptt_start/ptt_cancel/ptt_release`，采集麦克风 → 识别 → 翻译 → `say` 朗读；窗口内右 Option 触发；播放中跳过防自回声。编译通过，未在真实会议软件里实机验证。
 - 全局右 Option：`huiyi_platform::hotkey` 用 CGEventTap 监听 `flagsChanged`（键码 61），Tauri 广播 `ptt-hotkey`，前端与窗口内监听共用防重入；需在辅助功能里授权。编译通过，未实机授权验证。
-- `cargo check --workspace` 通过。
+- 同传输出到虚拟麦克风：`Player::open_named` 优先播到检测到的 BlackHole，未安装时退回默认输出；点句回放与同传各用一个播放器。
+- 云端音色克隆：`huiyi-core::voice_clone` 覆盖硅基流动（`/uploads/audio/voice` 复刻、`/audio/speech` 合成）、百炼（`qwen-voice-enrollment` 复刻、SSE/URL 下拉音频）、MiniMax（`/files/upload` + `/voice_clone`、`/t2a_v2` hex 音频）；设置页可保存独立密钥或复用同平台 AI 密钥、录制样本、复刻、填音色 ID、试听。未实机联网复刻验证（无云端密钥）。
+- `cargo check --workspace` 通过；core 111 个单测通过（voice_clone 新增 12 项：平台元数据、设置往返、凭据优先级、WAV 去头、PCM 对齐、语言映射、文件名清洗、base64/hex、SSE 解析）。
 
 参考：`SpeakEngine.cs`、`MicRouting.cs`、`VoiceClone.cs`、`VoiceLibrary.cs`。
 

@@ -17,7 +17,11 @@ import type {
   SessionSummary,
   TodoEntry,
   VirtualMicInfo,
+  VoiceCloneKeyStatus,
+  VoiceCloneProvider,
+  VoiceCloneSettings,
   VoiceInfo,
+  VoiceSample,
 } from "./types";
 
 export const api = {
@@ -98,4 +102,27 @@ export const api = {
   pttStart: () => invoke<void>("ptt_start"),
   pttCancel: () => invoke<void>("ptt_cancel"),
   pttRelease: () => invoke<InterpretResult | null>("ptt_release"),
+  voiceCloneProviders: () => invoke<VoiceCloneProvider[]>("voice_clone_providers"),
+  voiceCloneDefaultSampleText: () =>
+    invoke<string>("voice_clone_default_sample_text"),
+  voiceCloneSettings: () => invoke<VoiceCloneSettings>("voice_clone_settings"),
+  saveVoiceCloneSettings: (clone: VoiceCloneSettings) =>
+    invoke<void>("save_voice_clone_settings", { clone }),
+  voiceCloneKeyStatus: (provider: string) =>
+    invoke<VoiceCloneKeyStatus>("voice_clone_key_status", { provider }),
+  saveVoiceCloneKey: (provider: string, key: string) =>
+    invoke<void>("save_voice_clone_key", { provider, key }),
+  deleteVoiceCloneKey: (provider: string) =>
+    invoke<void>("delete_voice_clone_key", { provider }),
+  voiceSampleStart: () => invoke<void>("voice_sample_start"),
+  voiceSampleCancel: () => invoke<void>("voice_sample_cancel"),
+  voiceSampleStop: () => invoke<VoiceSample | null>("voice_sample_stop"),
+  voiceCloneEnroll: (
+    provider: string,
+    samplePath: string,
+    sampleText?: string | null
+  ) =>
+    invoke<string>("voice_clone_enroll", { provider, samplePath, sampleText }),
+  previewCloneVoice: (text?: string | null) =>
+    invoke<PlaybackStatus>("preview_clone_voice", { text }),
 };

@@ -20,6 +20,7 @@ use huiyi_core::settings::{AiProvider, AppSettings};
 use huiyi_core::speakers::{self, VoiceInfo};
 use huiyi_core::templates::{NoteTemplate, TemplateStore};
 use huiyi_core::translate::{AiConfig, Kind, Translator};
+use huiyi_core::voice_clone::{self, VoiceCloneProviderInfo, VoiceCloneSettings};
 use huiyi_platform::{
     KeychainStore, MicEvent, MicMonitor, Player, SystemAudioEvent, SystemAudioMonitor,
     PLATFORM_NAME,
@@ -46,6 +47,8 @@ pub struct AppState {
     pub ptt_player: Mutex<Option<Player>>,
     /// 按住说话的同传采集；松开或取消后清空。
     pub ptt: Mutex<Option<PttSession>>,
+    /// 录制「我的声音」的参考样本；停止后写成 WAV。
+    pub voice_sample: Mutex<Option<PttSession>>,
 }
 
 /// 一次按住说话采集：麦克风监听线程 + 累积的 16 kHz 单声道样本。
@@ -97,6 +100,7 @@ impl AppState {
             player: Mutex::new(None),
             ptt_player: Mutex::new(None),
             ptt: Mutex::new(None),
+            voice_sample: Mutex::new(None),
         }
     }
 }
@@ -1134,16 +1138,66 @@ struct InterpretResult {
     spoke: bool,
 }
 
+/// 已复刻的云端音色：平台、凭据、模型和音色 id。
+struct CloneVoice {
+    provider: String,
+    credentials: voice_clone::Credentials,
+    model: String,
+    voice_id: String,
+}
+
+/// 「我的声音」开启、填了音色 id、且凭据可用时才返回配置。
+fn clone_voice_for(settings: &AppSettings, keys: &dyn KeyStore) -> Option<CloneVoice> {
+    let clone = VoiceCloneSettings::from_value(&settings.voice_clone);
+    if !clone.enabled {
+        return None;
+    }
+    let provider = voice_clone::find_provider(&clone.provider).id.to_string();
+    let voice_id = clone.voice_id_for(&provider)?;
+    let credentials =
+        voice_clone::resolve_credentials(settings, &provider, |id| keys.read(id).ok().flatten())?;
+    Some(CloneVoice {
+        model: clone.model_for(&provider),
+        provider,
+        credentials,
+        voice_id,
+    })
+}
+
 /// 把译文合成成 PCM 并播到指定输出设备；`device` 为虚拟麦克风时会议软件能听到。
 struct TtsSpeaker<'a> {
     player: &'a Mutex<Option<Player>>,
     voice: Option<String>,
     device: Option<String>,
+    /// 云端复刻音色；合成失败时退回系统声音。
+    clone: Option<CloneVoice>,
+    language: String,
 }
 
 impl Speaker for TtsSpeaker<'_> {
     fn speak(&self, text: &str) -> Result<(), String> {
-        let (samples, rate) = huiyi_core::tts::synth_to_pcm(text, self.voice.as_deref())?;
+        let (samples, rate) = match &self.clone {
+            Some(clone) => {
+                let client = voice_clone::VoiceCloneClient::new();
+                match client.synthesize(
+                    &clone.provider,
+                    &clone.credentials,
+                    &clone.model,
+                    &clone.voice_id,
+                    text,
+                    Some(&self.language),
+                ) {
+                    Ok(pcm) => pcm,
+                    Err(error) => {
+                        huiyi_core::log::debug(format!(
+                            "voice-clone: 合成失败，退回系统声音（{error}）"
+                        ));
+                        huiyi_core::tts::synth_to_pcm(text, self.voice.as_deref())?
+                    }
+                }
+            }
+            None => huiyi_core::tts::synth_to_pcm(text, self.voice.as_deref())?,
+        };
         let mut guard = self
             .player
             .lock()
@@ -1276,6 +1330,8 @@ fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, St
         player: &state.ptt_player,
         voice,
         device,
+        clone: clone_voice_for(&settings, state.keys.as_ref()),
+        language: dst_lang.clone(),
     };
     let outcome = interpret::interpret_segment(
         &samples,
@@ -1299,6 +1355,274 @@ fn speak_text(
     state: State<'_, AppState>,
 ) -> Result<PlaybackStatus, String> {
     let (samples, rate) = huiyi_core::tts::synth_to_pcm(&text, voice.as_deref())?;
+    let mut guard = state
+        .player
+        .lock()
+        .map_err(|_| "播放器被占用".to_string())?;
+    if guard.is_none() {
+        *guard = Some(Player::open()?);
+    }
+    let player = guard.as_ref().expect("播放器刚打开");
+    player.play(samples, rate, 0.0)?;
+    Ok(PlaybackStatus {
+        playing: true,
+        position_seconds: 0.0,
+    })
+}
+
+/// 录制样本最多 60 秒，避免按键卡住时无限增长。
+const VOICE_SAMPLE_MAX_SAMPLES: usize = 16_000 * 60;
+
+/// 云端音色克隆平台清单。
+#[tauri::command]
+fn voice_clone_providers() -> Vec<VoiceCloneProviderInfo> {
+    voice_clone::PROVIDERS.to_vec()
+}
+
+/// 复刻时默认让用户朗读的参考文本。
+#[tauri::command]
+fn voice_clone_default_sample_text() -> &'static str {
+    voice_clone::DEFAULT_SAMPLE_TEXT
+}
+
+#[tauri::command]
+fn voice_clone_settings(state: State<'_, AppState>) -> Result<VoiceCloneSettings, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?;
+    Ok(VoiceCloneSettings::from_value(&settings.voice_clone))
+}
+
+/// 把音色设置写回 `settings.json` 的 `voiceClone` 字段。
+fn persist_voice_clone(state: &AppState, clone: &VoiceCloneSettings) -> Result<(), String> {
+    let mut settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?;
+    settings.voice_clone = clone.to_value();
+    settings
+        .save(&state.paths.settings_file())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn save_voice_clone_settings(
+    clone: VoiceCloneSettings,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    persist_voice_clone(&state, &clone)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceCloneKeyStatus {
+    saved: bool,
+    reused_from_ai: bool,
+}
+
+#[tauri::command]
+fn voice_clone_key_status(
+    provider: String,
+    state: State<'_, AppState>,
+) -> Result<VoiceCloneKeyStatus, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let saved = state
+        .keys
+        .read(&voice_clone::key_id(&provider))
+        .ok()
+        .flatten()
+        .map(|key| !key.trim().is_empty())
+        .unwrap_or(false);
+    let reused_from_ai =
+        voice_clone::resolve_credentials(&settings, &provider, |id| {
+            state.keys.read(id).ok().flatten()
+        })
+        .map(|credentials| credentials.reused_from_ai)
+        .unwrap_or(false);
+    Ok(VoiceCloneKeyStatus {
+        saved,
+        reused_from_ai,
+    })
+}
+
+#[tauri::command]
+fn save_voice_clone_key(
+    provider: String,
+    key: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .keys
+        .save(&voice_clone::key_id(&provider), &key)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn delete_voice_clone_key(
+    provider: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state
+        .keys
+        .remove(&voice_clone::key_id(&provider))
+        .map_err(|error| error.to_string())
+}
+
+/// 开始录制复刻用的参考样本。
+#[tauri::command]
+fn voice_sample_start(state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state
+        .voice_sample
+        .lock()
+        .map_err(|_| "录制被占用".to_string())?;
+    if guard.is_some() {
+        return Ok(());
+    }
+    let buffer = Arc::new(Mutex::new(Vec::<f32>::new()));
+    let sink = Arc::clone(&buffer);
+    let monitor = MicMonitor::start(move |event| {
+        if let MicEvent::Frame(frame) = event {
+            if let Ok(mut samples) = sink.lock() {
+                if samples.len() < VOICE_SAMPLE_MAX_SAMPLES {
+                    let room = VOICE_SAMPLE_MAX_SAMPLES - samples.len();
+                    let take = room.min(frame.samples.len());
+                    samples.extend_from_slice(&frame.samples[..take]);
+                }
+            }
+        }
+    })?;
+    *guard = Some(PttSession { monitor, buffer });
+    Ok(())
+}
+
+#[tauri::command]
+fn voice_sample_cancel(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(mut guard) = state.voice_sample.lock() {
+        if let Some(mut session) = guard.take() {
+            session.monitor.stop();
+        }
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoiceSample {
+    path: String,
+    seconds: f64,
+}
+
+/// 结束录制并把样本写成 16 kHz WAV，返回路径与秒数。
+#[tauri::command(async)]
+fn voice_sample_stop(state: State<'_, AppState>) -> Result<Option<VoiceSample>, String> {
+    let session = {
+        let mut guard = state
+            .voice_sample
+            .lock()
+            .map_err(|_| "录制被占用".to_string())?;
+        guard.take()
+    };
+    let Some(mut session) = session else {
+        return Ok(None);
+    };
+    session.monitor.stop();
+    let samples = {
+        let mut buffer = session
+            .buffer
+            .lock()
+            .map_err(|_| "采集缓冲被占用".to_string())?;
+        std::mem::take(&mut *buffer)
+    };
+    if samples.len() < 16_000 {
+        return Err("录音太短了，请完整朗读三秒以上".into());
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_secs())
+        .unwrap_or(0);
+    let path = state
+        .paths
+        .roaming
+        .join("voice-samples")
+        .join(format!("sample-{stamp}.wav"));
+    let mut writer = record::WavWriter::create(&path).map_err(|error| error.to_string())?;
+    writer.write(&samples).map_err(|error| error.to_string())?;
+    writer.finish().map_err(|error| error.to_string())?;
+    Ok(Some(VoiceSample {
+        path: path.display().to_string(),
+        seconds: samples.len() as f64 / 16_000.0,
+    }))
+}
+
+/// 用刚录好的样本在云端复刻音色；成功后写回音色 id 并默认开启「我的声音」。
+#[tauri::command(async)]
+fn voice_clone_enroll(
+    provider: String,
+    sample_path: String,
+    sample_text: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let info = voice_clone::find_provider(&provider);
+    let credentials =
+        voice_clone::resolve_credentials(&settings, info.id, |id| {
+            state.keys.read(id).ok().flatten()
+        })
+        .ok_or_else(|| format!("{} 还没有可用的 API Key", info.name))?;
+    let audio = std::fs::read(&sample_path).map_err(|error| format!("读不到声音样本：{error}"))?;
+    let file_name = std::path::Path::new(&sample_path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("sample.wav")
+        .to_string();
+    let mut clone = VoiceCloneSettings::from_value(&settings.voice_clone);
+    let model = clone.model_for(info.id);
+    let voice_id = voice_clone::VoiceCloneClient::new().enroll(
+        info.id,
+        &credentials,
+        &model,
+        &audio,
+        &file_name,
+        sample_text.as_deref(),
+    )?;
+    clone.set_voice_id(info.id, Some(&voice_id));
+    clone.provider = info.id.to_string();
+    clone.enabled = true;
+    persist_voice_clone(&state, &clone)?;
+    Ok(voice_id)
+}
+
+/// 用自己的复刻音色试听一段话（播到默认输出设备）。
+#[tauri::command(async)]
+fn preview_clone_voice(
+    text: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PlaybackStatus, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let clone = clone_voice_for(&settings, state.keys.as_ref())
+        .ok_or_else(|| "还没有复刻音色，或「我的声音」没开启".to_string())?;
+    let text = text.unwrap_or_else(|| voice_clone::DEFAULT_SAMPLE_TEXT.to_string());
+    let (samples, rate) = voice_clone::VoiceCloneClient::new().synthesize(
+        &clone.provider,
+        &clone.credentials,
+        &clone.model,
+        &clone.voice_id,
+        &text,
+        None,
+    )?;
     let mut guard = state
         .player
         .lock()
@@ -1586,6 +1910,18 @@ pub fn run() {
             ptt_cancel,
             ptt_release,
             speak_text,
+            voice_clone_providers,
+            voice_clone_default_sample_text,
+            voice_clone_settings,
+            save_voice_clone_settings,
+            voice_clone_key_status,
+            save_voice_clone_key,
+            delete_voice_clone_key,
+            voice_sample_start,
+            voice_sample_cancel,
+            voice_sample_stop,
+            voice_clone_enroll,
+            preview_clone_voice,
             open_data_dir,
             create_demo_session,
         ])

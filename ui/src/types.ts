@@ -294,3 +294,29 @@ export interface InterpretResult {
   translation?: string | null;
   spoke: boolean;
 }
+
+export interface VoiceCloneProvider {
+  id: string;
+  name: string;
+  models: string[];
+  defaultBaseUrl: string;
+  keyUrl: string;
+  needsSampleText: boolean;
+}
+
+export interface VoiceCloneSettings {
+  enabled: boolean;
+  provider: string;
+  models: Record<string, string>;
+  voiceIds: Record<string, string>;
+}
+
+export interface VoiceCloneKeyStatus {
+  saved: boolean;
+  reusedFromAi: boolean;
+}
+
+export interface VoiceSample {
+  path: string;
+  seconds: number;
+}

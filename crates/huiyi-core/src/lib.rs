@@ -27,6 +27,7 @@ pub mod todos;
 pub mod translate;
 pub mod tts;
 pub mod vad;
+pub mod voice_clone;
 
 pub const APP_NAME: &str = "会译";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
