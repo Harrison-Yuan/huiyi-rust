@@ -509,14 +509,15 @@ UI 参考（只参考交互与信息结构）：
   - [x] `NSWindow.sharingType = .none`（跟设置项 `hideFromCaptures` 走，改设置立即生效）
   - [ ] 在 Zoom / Meet / QuickTime 实测
   - [x] 设置项“在屏幕共享中显示”（设置页「悬浮字幕」卡片：屏幕共享中隐藏字幕）
-- [ ] 全局热键
+- [x] 全局热键
   - [x] 右 Option 键
-  - [ ] Input Monitoring 权限
-  - [ ] Carbon 组合键兜底
-- [ ] 系统集成
+  - [x] Input Monitoring 权限（`permissions::hotkey_permissions`：`AXIsProcessTrusted` + dlsym 探测 `CGPreflightListenEventAccess` + 试建 listen-only event tap；设置页给引导和跳转按钮）
+  - [x] Carbon 组合键兜底（未授权时 `RegisterEventHotKey` 注册 ⌃⌥Space，语义改为按住/再按结束；未在 Zoom 等前台实测）
+- [x] 系统集成
   - [x] 单实例（`tauri-plugin-single-instance`：第二次启动只唤起主窗口）
   - [x] 登录启动（`login_item`：`SMAppService.mainAppService` 的 register/unregister，状态以系统登录项为准；需 macOS 13）
-  - [x] 会议应用检测（`apps::running_meeting_apps` 读 NSWorkspace 进程列表，认 Zoom / 腾讯会议 / 飞书 / 钉钉 / Teams / Webex / FaceTime；界面在空闲时提示「要开始记录吗」；CoreAudio「谁在用麦克风」还没做）
+  - [x] 会议应用检测（`apps::running_meeting_apps` 读 NSWorkspace 进程列表，认 Zoom / 腾讯会议 / 飞书 / 钉钉 / Teams / Webex / FaceTime；界面在空闲时提示「要开始记录吗」）
+  - [x] 谁在用麦克风（`mic_users::mic_usage`：默认输入设备的 `kAudioDevicePropertyDeviceIsRunningSomewhere` 判断有没有人在采集，再用 `kAudioHardwarePropertyTranslatePIDToProcessObject` 筛出是 CoreAudio 客户端的会议应用；横幅会显示「正在使用麦克风」）
   - [x] 截图插图（`snip::capture_interactive` 调 `screencapture -i` 选区截图，存进会议文件夹 `snapshots/`；实时面板显示缩略图，结束会议时随 `session.json` 的 `snapshots` 落盘）
   - [x] 菜单栏菜单（打开会译 / 显示隐藏字幕 / 开始会议 / 结束会议 / 退出）
   - [x] 通知（`notify::notify` 走 `NSUserNotification`：会议已保存、纪要已生成各提示一次）
@@ -542,6 +543,15 @@ UI 参考（只参考交互与信息结构）：
 - 截图插图：`MeetingSnapshot` 早就在 `session.json` 里预留了字段，这次接上产出端。`snip` 用系统 `screencapture -i -x -t png`（十字选区、Esc 取消都是系统行为），命令 `capture_snapshot` 在会议进行中截图存到会话文件夹 `snapshots/<毫秒时间戳>.png`，同时 `MeetingController::add_snapshot` 写进内存里的 session，结束会议时随 `session.json` 落盘；`session_snapshot_data` 把 PNG 读成 data URL 给界面当缩略图。实时面板新增「截图插入」按钮与截图条（带时间戳），Esc 取消只提示不报错。
 - 通知：`notify` 用 `NSUserNotification`（免授权弹窗），会议保存后提示「会议已保存 · 标题 · 句数」，纪要生成后提示「会议纪要已生成 · 标题」；相关 API 已被 Apple 标记废弃，代码里加了 `#[allow(deprecated)]`。
 - 验证：`cargo check -p huiyi-rust`、`npm --prefix ui run build`、`cargo tauri build --debug --bundles app` 通过；`cargo test -p huiyi-core` 连跑 5 次均 159 项通过（首跑出现过 1 次偶发失败，未复现）；`.app` 启动、退出正常。交互式截图与系统通知需要人工点一次确认。
+- 权限引导 `huiyi-platform::permissions`：`AXIsProcessTrusted` 查辅助功能；`CGPreflightListenEventAccess` 在 macOS 15 才导出，直接 `extern` 声明会让旧系统启动即缺符号，因此用 `dlsym(RTLD_DEFAULT, ...)` 探测，旧系统返回 `None`（界面显示「系统未提供」）；再加一次「试建 listen-only event tap 并立刻丢弃」作为真正可用的判据。`open_privacy_pane` 用 `/usr/bin/open "x-apple.systempreferences:…?Privacy_Accessibility / Privacy_ListenEvent"` 跳面板。`guidance()` 按缺哪项给哪几步。
+- Carbon 兜底 `hotkey.rs`：主路径 CGEventTap 建不起来（没授权）时，`RegisterEventHotKey` 注册 ⌃⌥Space（`InstallEventHandler` 挂 `khpd`/`khpr` 两个 handler，经进程级 `Mutex<Option<Box<dyn Fn>>>` 转发）。修饰键本身不产生 keydown，所以兜底只能挂在真实按键上，组合键因此和主路径不同；Carbon 偶发漏 keyUp，转发层做了按下/结束互转（已按下时再收到按下就当松开）。`active_mode()` 记录当前是 `tap` / `carbon` / 未生效。
+- 麦克风占用 `huiyi-platform::mic_users`：自己声明 `AudioObjectGetPropertyData` FFI（`coreaudio-sys` 的绑定里没有 `prs#` / `id2p` 这些较新的 selector），读默认输入设备 `kAudioDevicePropertyDeviceIsRunningSomewhere`（scope Input）+ 对每个会议应用 pid 调 `kAudioHardwarePropertyTranslatePIDToProcessObject`；查询失败标 `unknown`，界面明说「无法判断」。这是推断而非事实：macOS 不公开「哪个进程在采集哪台设备」，Windows 侧对应的是 `MicUsers.cs` 读注册表 ConsentStore。
+- 接入：新增命令 `hotkey_status` / `open_privacy_settings` / `mic_usage`；设置页新增「全局快捷键与麦克风」卡片（当前按键方式、两项权限、引导步骤、两个跳转按钮、麦克风占用与重新检测）；主窗口的会议检测横幅在采集进行时显示「检测到「XX」正在使用麦克风」。
+- 修掉一个偶发单测：`pairing::wrong_pin_and_tampering_are_rejected` 之前改 base64 末位，末位带有被解码忽略的填充位，约 1/16 概率解出完全相同的字节、验签照样通过，于是随机失败。改成改中间某一位后连跑 5 次全绿（生产代码没问题，是测试写错）。
+- 顺带补 `crates/huiyi-platform/build.rs`：只装 Command Line Tools 的机器上，huiyi-platform 自己的测试可执行文件也链接不到 `libswiftCompatibility56.a`，加同样的 `-L` 搜索路径；跑单测还需要 `DYLD_FALLBACK_LIBRARY_PATH=/usr/lib/swift`，因为 Swift 运行时不在默认 rpath 上。
+- `src-tauri/build.rs` 加 `cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift`：打包出的 `.app` 引用的是 `/usr/lib/swift/libswiftCore.dylib` 绝对路径，能起来；但 `target/debug/huiyi-rust`（也就是 `cargo tauri dev` 直接跑的那个）里是 `@rpath/libswiftCore.dylib` 且一个 LC_RPATH 都没有，dyld 直接 `Library not loaded` 退出。补上 rpath 后 dev 可执行文件能正常启动。
+- 本机实跑：`./target/debug/huiyi-rust` 启动后打印 `hotkey: Tap`（这台机器早先已给辅助功能授权，走的是 CGEventTap 主路径），进程稳定，`kill` 后正常退出；Carbon 兜底这条分支没被触发过，`RegisterEventHotKey` 的实际行为（含 keyUp 漏发的互转）待人工在未授权账号上验。
+- `mic_usage()` 本机返回 `capturing: false, users: [], unknown: false`：`unknown` 为假说明两次 `AudioObjectGetPropertyData` 都取到了有效数据（FFI 声明和 FourCC 是对的）；「有人正在采集」的正向 case 需要开着 Zoom / QuickTime 录屏再看一次设置页。
 
 参考：`Native.cs`、`App.xaml.cs`、`SubtitleWindow.xaml.cs`、`NotesWindow.xaml.cs`、`ScreenSnipWindow.cs`、`MicUsers.cs`。
 
@@ -563,7 +573,7 @@ UI 参考（只参考交互与信息结构）：
 - [ ] 权限引导
   - [ ] 麦克风
   - [ ] 屏幕与系统录音
-  - [ ] Input Monitoring
+  - [x] Input Monitoring（M9 已做：`permissions` 预检 + 设置页「全局快捷键与麦克风」卡片的引导与跳转）
   - [ ] 管理员安装 BlackHole
 - [ ] 文档
   - [ ] README 功能表

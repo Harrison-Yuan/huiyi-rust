@@ -8,6 +8,8 @@ import type {
   AppSettings,
   AudioDevices,
   GlossaryTerm,
+  HotkeyStatus,
+  MicUsage,
   NoteTemplate,
   PairingCode,
   ProviderPreset,
@@ -246,6 +248,8 @@ export function SettingsView(props: Props) {
         </section>
 
         <SubtitleCard settings={settings} onChange={props.onChange} />
+
+        <HotkeyCard />
 
         <section className="card">
           <h2>纪要模板</h2>
@@ -1302,6 +1306,120 @@ function SubtitleCard({
       </div>
 
       {message && <p className="hint">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </section>
+  );
+}
+
+const PANE_ACCESSIBILITY = "com.apple.preference.security?Privacy_Accessibility";
+const PANE_INPUT_MONITORING = "com.apple.preference.security?Privacy_ListenEvent";
+
+// 全局快捷键权限 + 麦克风占用；都是只读探测，点按钮才会跳转系统设置。
+function HotkeyCard() {
+  const [status, setStatus] = useState<HotkeyStatus | null>(null);
+  const [mic, setMic] = useState<MicUsage | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = async () => {
+    setError(null);
+    try {
+      const [nextStatus, nextMic] = await Promise.all([
+        api.hotkeyStatus(),
+        api.micUsage(),
+      ]);
+      setStatus(nextStatus);
+      setMic(nextMic);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const openPane = async (pane: string) => {
+    setError(null);
+    try {
+      await api.openPrivacySettings(pane);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  const granted = (value: boolean | null) =>
+    value === null ? "系统未提供" : value ? "已授权" : "未授权";
+
+  const modeLabel =
+    status?.mode === "tap"
+      ? "右 Option 按住"
+      : status?.mode === "carbon"
+        ? `${status.combo}（Carbon 兜底）`
+        : "未生效";
+
+  const micLabel = !mic
+    ? "检测中…"
+    : mic.unknown
+      ? "无法判断（CoreAudio 查询失败）"
+      : !mic.capturing
+        ? "空闲"
+        : mic.users.length > 0
+          ? `${mic.users.map((user) => user.name).join("、")} 正在使用`
+          : "有程序在采集，但不是已知会议应用";
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>全局快捷键与麦克风</h2>
+        <span className="pill">{modeLabel}</span>
+      </div>
+      <p className="muted">
+        按住说话默认用右 Option，需要「辅助功能」授权；没授权时自动退回
+        Control+Option+Space 组合键（Carbon 注册，不需要额外权限，但会占用该组合键）。
+      </p>
+
+      <div className="status-row">
+        <span>辅助功能</span>
+        <span className="pill">{granted(status?.permissions.accessibility ?? null)}</span>
+      </div>
+      <div className="status-row">
+        <span>输入监控</span>
+        <span className="pill">
+          {granted(status?.permissions.inputMonitoring ?? null)}
+        </span>
+      </div>
+
+      {status && status.guidance.length > 0 && (
+        <ol className="guide-list">
+          {status.guidance.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+      )}
+
+      <div className="button-row">
+        <button className="ghost" onClick={() => void openPane(PANE_ACCESSIBILITY)}>
+          打开辅助功能设置
+        </button>
+        <button
+          className="ghost"
+          onClick={() => void openPane(PANE_INPUT_MONITORING)}
+        >
+          打开输入监控设置
+        </button>
+        <button className="ghost" onClick={() => void refresh()}>
+          重新检测
+        </button>
+      </div>
+
+      <div className="status-row">
+        <span>麦克风</span>
+        <span className="pill">{micLabel}</span>
+      </div>
+      <p className="hint">
+        macOS 没有公开接口说明具体是哪个进程在采集，这里用「设备正在被采集 +
+        会议应用是 CoreAudio 客户端」推断，仅供参考。
+      </p>
       {error && <p className="error-text">{error}</p>}
     </section>
   );

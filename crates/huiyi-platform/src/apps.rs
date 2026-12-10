@@ -21,6 +21,8 @@ const MEETING_APPS: &[(&str, &str)] = &[
 pub struct MeetingApp {
     pub bundle_id: String,
     pub name: String,
+    /// 进程号；`mic_users` 用它查 CoreAudio 客户端。
+    pub pid: i32,
 }
 
 #[cfg(target_os = "macos")]
@@ -44,6 +46,7 @@ pub fn running_meeting_apps() -> Vec<MeetingApp> {
         found.push(MeetingApp {
             bundle_id: bundle,
             name,
+            pid: app.processIdentifier(),
         });
     }
     found
@@ -64,6 +67,7 @@ mod tests {
         for app in running_meeting_apps() {
             assert!(!app.bundle_id.is_empty());
             assert!(!app.name.is_empty());
+            assert!(app.pid > 0);
         }
     }
 }

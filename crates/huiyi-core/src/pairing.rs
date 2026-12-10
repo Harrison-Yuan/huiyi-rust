@@ -243,9 +243,13 @@ mod tests {
         let encoded = encode(&payload(), "246810").unwrap();
         assert!(decode(&encoded, "000000").is_none());
 
-        let mut tampered = encoded.clone();
-        let tail = tampered.pop().unwrap();
-        tampered.push(if tail == 'A' { 'B' } else { 'A' });
+        // 改中间某一位：base64 最后一位可能带着被解码忽略的填充位，
+        // 只改末尾有概率解出同样的字节，签名照样通过。
+        let mut chars: Vec<char> = encoded.chars().collect();
+        let middle = chars.len() / 2;
+        chars[middle] = if chars[middle] == 'A' { 'B' } else { 'A' };
+        let tampered: String = chars.into_iter().collect();
+        assert_ne!(tampered, encoded);
         assert!(decode(&tampered, "246810").is_none());
 
         assert!(decode("not-a-code", "246810").is_none());

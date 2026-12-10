@@ -402,6 +402,32 @@ export interface SubtitleStyle {
 export interface MeetingApp {
   bundleId: string;
   name: string;
+  pid: number;
+}
+
+export interface HotkeyPermissions {
+  accessibility: boolean;
+  inputMonitoring: boolean | null;
+  tapAllowed: boolean;
+}
+
+export interface HotkeyStatus {
+  mode: "tap" | "carbon" | "off";
+  combo: string;
+  permissions: HotkeyPermissions;
+  guidance: string[];
+}
+
+export interface MicUser {
+  name: string;
+  bundleId: string;
+  pid: number;
+}
+
+export interface MicUsage {
+  capturing: boolean;
+  users: MicUser[];
+  unknown: boolean;
 }
 
 export interface MeetingSnapshot {

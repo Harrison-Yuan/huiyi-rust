@@ -17,6 +17,7 @@ import type {
   MeetingStatePayload,
   MeetingStatus,
   MicPayload,
+  MicUser,
   NoteTemplate,
   NotesReadyPayload,
   PartialLine,
@@ -102,6 +103,7 @@ export function App() {
   const [playingLineId, setPlayingLineId] = useState<string | null>(null);
   const [dropActive, setDropActive] = useState(false);
   const [meetingApps, setMeetingApps] = useState<MeetingApp[]>([]);
+  const [micUsers, setMicUsers] = useState<MicUser[]>([]);
   const [detectDismissed, setDetectDismissed] = useState(false);
   const [snapshots, setSnapshots] = useState<
     Array<{ id: string; t: number; url: string }>
@@ -350,18 +352,20 @@ export function App() {
     action.catch(() => {});
   }, [meeting.state, settings?.display]);
 
-  // 看有没有正在运行的会议软件，开会前提示一下；只读进程列表，不需要权限。
+  // 看有没有正在运行的会议软件，开会前提示一下；顺带查麦克风有没有被它们占用。
   useEffect(() => {
     if (!settings?.meetingDetectPrompt) {
       setMeetingApps([]);
+      setMicUsers([]);
       return;
     }
     let disposed = false;
     const poll = () => {
-      api
-        .meetingApps()
-        .then((apps) => {
-          if (!disposed) setMeetingApps(apps);
+      Promise.all([api.meetingApps(), api.micUsage()])
+        .then(([apps, usage]) => {
+          if (disposed) return;
+          setMeetingApps(apps);
+          setMicUsers(usage.users);
         })
         .catch(() => {});
     };
@@ -1097,7 +1101,11 @@ export function App() {
           meetingApps.length > 0 && (
             <div className="banner ok global">
               <span>
-                检测到「{meetingApps[0].name}」正在运行，要开始记录吗？
+                检测到「{meetingApps[0].name}」
+                {micUsers.some((user) => user.pid === meetingApps[0].pid)
+                  ? " 正在使用麦克风"
+                  : " 正在运行"}
+                ，要开始记录吗？
               </span>
               <button onClick={() => void startMeeting()}>开始记录</button>
               <button onClick={() => setDetectDismissed(true)}>不用</button>

@@ -428,6 +428,64 @@ fn meeting_apps() -> Vec<huiyi_platform::MeetingApp> {
     huiyi_platform::running_meeting_apps()
 }
 
+/// 全局快捷键的权限与生效方式。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HotkeyStatus {
+    /// `tap` 右 Option · `carbon` 组合键兜底 · `off` 还没生效。
+    mode: &'static str,
+    /// 当前实际能用的按键说明。
+    combo: &'static str,
+    permissions: huiyi_platform::HotkeyPermissions,
+    guidance: Vec<&'static str>,
+}
+
+const TAP_COMBO_LABEL: &str = "右 Option 按住";
+
+/// 快捷键权限状态：设置页用它决定要不要引导用户去授权。
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn hotkey_status() -> HotkeyStatus {
+    use huiyi_platform::hotkey::{HotkeyMode, CARBON_COMBO_LABEL};
+
+    let permissions = huiyi_platform::hotkey_permissions();
+    let (mode, combo) = match huiyi_platform::hotkey::active_mode() {
+        Some(HotkeyMode::Tap) => ("tap", TAP_COMBO_LABEL),
+        Some(HotkeyMode::Carbon) => ("carbon", CARBON_COMBO_LABEL),
+        None => ("off", TAP_COMBO_LABEL),
+    };
+    HotkeyStatus {
+        mode,
+        combo,
+        guidance: huiyi_platform::permission_guidance(&permissions),
+        permissions,
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[tauri::command]
+fn hotkey_status() -> HotkeyStatus {
+    let permissions = huiyi_platform::hotkey_permissions();
+    HotkeyStatus {
+        mode: "off",
+        combo: TAP_COMBO_LABEL,
+        guidance: huiyi_platform::permission_guidance(&permissions),
+        permissions,
+    }
+}
+
+/// 打开「系统设置 → 隐私与安全性」的指定面板。
+#[tauri::command]
+fn open_privacy_settings(pane: String) -> Result<(), String> {
+    huiyi_platform::open_privacy_pane(&pane)
+}
+
+/// 麦克风占用情况：谁在采集默认输入设备。
+#[tauri::command]
+fn mic_usage() -> huiyi_platform::MicUsage {
+    huiyi_platform::mic_usage()
+}
+
 #[tauri::command]
 fn app_info(state: State<'_, AppState>) -> AppInfo {
     AppInfo {
@@ -2786,7 +2844,11 @@ pub fn run() {
                     };
                     let _ = handle.emit("ptt-hotkey", name);
                 }) {
-                    Ok(hotkey) => std::mem::forget(hotkey),
+                    Ok(hotkey) => {
+                        eprintln!("hotkey: {:?}", hotkey.mode());
+                        // 监听句柄要活到进程结束，不能在这里析构。
+                        std::mem::forget(hotkey);
+                    }
                     Err(error) => eprintln!("hotkey: {error}"),
                 }
             }
@@ -2893,6 +2955,9 @@ pub fn run() {
             launch_at_login_status,
             set_launch_at_login,
             meeting_apps,
+            hotkey_status,
+            open_privacy_settings,
+            mic_usage,
             capture_snapshot,
             session_snapshot_data,
             open_data_dir,
