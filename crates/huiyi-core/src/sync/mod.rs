@@ -5,12 +5,14 @@
 
 pub mod crypto;
 pub mod engine;
+pub mod metadata;
 pub mod models;
 pub mod settings;
 pub mod transport;
 
 pub use crypto::CryptoError;
 pub use engine::{sync, SessionSync, SyncCredentials, SyncError, E2EE_PATH, MANIFEST_PATH};
+pub use metadata::{MetadataSync, ORGANIZATION_PATH, GLOSSARY_PATH, TEMPLATES_PATH};
 pub use models::{
     BlobRef, E2eeHeader, LocalSyncItem, LocalSyncState, SessionEntry, SyncManifest, SyncState,
     SyncSummary,

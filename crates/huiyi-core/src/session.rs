@@ -510,6 +510,13 @@ struct OrganizationEntry {
     archived: bool,
 }
 
+/// 同步用的一份会议组织快照。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OrgSnapshot {
+    pub group_id: Option<String>,
+    pub archived: bool,
+}
+
 /// 记录组织：分组与归档，存在会议库根目录的 `organization.json`。
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -599,6 +606,54 @@ impl SessionStore {
             .get(session_id)
             .map(|entry| entry.archived)
             .unwrap_or(false)
+    }
+
+    /// 同步用：导出分组与「会议 → (分组, 归档)」。
+    pub fn export_organization(
+        &self,
+    ) -> (
+        Vec<SessionGroup>,
+        std::collections::BTreeMap<String, OrgSnapshot>,
+    ) {
+        let sessions = self
+            .organization
+            .sessions
+            .iter()
+            .map(|(id, entry)| {
+                (
+                    id.clone(),
+                    OrgSnapshot {
+                        group_id: entry.group_id.clone(),
+                        archived: entry.archived,
+                    },
+                )
+            })
+            .collect();
+        (self.organization.groups.clone(), sessions)
+    }
+
+    /// 同步用：用合并后的组织结果整体替换并落盘。
+    pub fn apply_organization(
+        &mut self,
+        groups: Vec<SessionGroup>,
+        sessions: std::collections::BTreeMap<String, OrgSnapshot>,
+    ) -> Result<()> {
+        self.organization = Organization {
+            groups,
+            sessions: sessions
+                .into_iter()
+                .map(|(id, entry)| {
+                    (
+                        id,
+                        OrganizationEntry {
+                            group_id: entry.group_id,
+                            archived: entry.archived,
+                        },
+                    )
+                })
+                .collect(),
+        };
+        self.save_organization()
     }
 
     pub fn create_group(&mut self, name: &str) -> Result<SessionGroup> {

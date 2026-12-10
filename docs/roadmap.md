@@ -447,7 +447,7 @@ UI 参考（只参考交互与信息结构）：
   - [x] AES-256-GCM 端到端加密（`sync::crypto`：GZip + `HYE1` 线格式 + PBKDF2-SHA256 20 万次 + 密钥校验串）
   - [ ] 失败重试、状态展示
   - [x] 清单对账·会话（`sync::engine::sync`：已结束会议双向增量、删除墓碑、`manifest.dat` 乐观锁重试、本地 `sync-state.json`）
-  - [ ] 元数据 blob 同步（词库 / 模板 / 分组 / 声纹库）
+  - [x] 元数据 blob 同步（`sync::metadata`：词库 / 用户模板 / 分组与归档，`meta/*.dat`；内置模板不参与，删除墓碑 90 天；声纹库待 M6 跨会议声纹库落地后接入）
 - [ ] 配置配对
   - [ ] 二维码生成
   - [ ] 扫码/粘贴导入
@@ -477,6 +477,8 @@ UI 参考（只参考交互与信息结构）：
 - core 133 个单测通过（sync 新增 22 项）。
 - 清单对账引擎 `sync::engine`：远端路径 `sessions/YYYY-MM/<id>.dat`；按 sha256 与墓碑判断双方改动，冲突时清单用 If-Match 重试 3 次；加密目录自动建 `meta/e2ee.json`，口令错/缺失分别报 `wrongPassphrase` / `passphraseRequired`。用内存传输与内存会议库覆盖：首次上传→无改动 304 跳过、第二台设备下载、本地删除同步到远端并传播给其他设备、远端删除回收本地、加密往返与错误口令、设置不全不发请求。
 - core 140 个单测通过（sync 共 29 项）。
+- 元数据同步 `sync::metadata`：词库按术语文本、模板按 id、分组按 id 对账；同 id 冲突以改动方为准，词库额外合并别名/误听写法，分组按名字去重并把会议条目映射到保留的分组；合并结果写回本地（`Glossary.terms` / `TemplateStore.save_mine` / `SessionStore.apply_organization`）。单测覆盖墓碑、三类合并与「甲设备加词库/模板/分组 → 乙设备拉到」。注意：元数据 payload 目前是本项目自己的 JSON 形状，与 Windows 端的 `GlossaryTerm` 字段不完全一致，跨端读取词库留待后续对齐。
+- core 145 个单测通过（sync 共 34 项）。
 
 参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
 

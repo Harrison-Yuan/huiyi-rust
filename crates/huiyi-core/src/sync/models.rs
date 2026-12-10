@@ -187,6 +187,42 @@ impl Default for LocalSyncItem {
     }
 }
 
+/// 远端 `meta/glossary.dat`：词库与删除墓碑。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GlossaryPayload {
+    pub terms: Vec<crate::glossary::Term>,
+    #[serde(with = "iso8601_map")]
+    pub deleted_ids: BTreeMap<String, DateTime<Utc>>,
+}
+
+/// 远端 `meta/templates.dat`：用户自建模板与删除墓碑。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TemplatesPayload {
+    pub templates: Vec<crate::templates::NoteTemplate>,
+    #[serde(with = "iso8601_map")]
+    pub deleted_ids: BTreeMap<String, DateTime<Utc>>,
+}
+
+/// 一个会议在组织里的位置。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OrgEntry {
+    pub group_id: Option<String>,
+    pub archived: bool,
+}
+
+/// 远端 `meta/organization.dat`：分组、每个会议的分组/归档与分组删除墓碑。
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OrganizationPayload {
+    pub groups: Vec<crate::session::SessionGroup>,
+    pub sessions: BTreeMap<String, OrgEntry>,
+    #[serde(with = "iso8601_map")]
+    pub deleted_group_ids: BTreeMap<String, DateTime<Utc>>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SyncState {
     Idle,

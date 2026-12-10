@@ -7,6 +7,7 @@
 //! 本轮范围：会话。词库、模板、分组、声纹库等元数据 blob 与 S3 传输后续接入。
 
 use super::crypto::{self, CryptoError};
+use super::metadata::{self, MetadataSync};
 use super::models::{E2eeHeader, LocalSyncItem, LocalSyncState, SessionEntry, SyncManifest, SyncSummary};
 use super::settings::{SyncSettings, SyncValidationError};
 use super::transport::{BlobStatus, PutStatus, SyncFailure, Transport, TransportError};
@@ -89,13 +90,14 @@ struct LocalDoc {
     updated_at: DateTime<Utc>,
 }
 
-/// 同步一次：返回这次上传/下载/删除了多少。
+/// 同步一次：返回这次上传/下载/删除了多少，以及元数据是否有更新。
 pub fn sync(
     settings: &SyncSettings,
     password: &str,
     passphrase: Option<&str>,
     transport: &dyn Transport,
     store: &dyn SessionSync,
+    meta: &dyn MetadataSync,
     state_path: &Path,
 ) -> Result<SyncSummary, SyncError> {
     if let Err(error) = settings.validate(Some(password), passphrase) {
@@ -115,7 +117,17 @@ pub fn sync(
     for attempt in 0..MAX_CONFLICT_RETRIES {
         let now = Utc::now();
         let (mut docs, mut deleted) = capture(store, &state, now);
-        let has_local_diff = has_local_changes(&docs, &state);
+        let glossary_local = metadata::capture_glossary(meta, &state, now)?;
+        let glossary_hash = metadata::payload_hash(&glossary_local)?;
+        let templates_local = metadata::capture_templates(meta, &state, now)?;
+        let templates_hash = metadata::payload_hash(&templates_local)?;
+        let organization_local = metadata::capture_organization(meta, &state, now)?;
+        let organization_hash = metadata::payload_hash(&organization_local)?;
+
+        let has_local_diff = has_local_changes(&docs, &state)
+            || state.known_glossary_hash.as_deref() != Some(glossary_hash.as_str())
+            || state.known_templates_hash.as_deref() != Some(templates_hash.as_str())
+            || state.known_org_hash.as_deref() != Some(organization_hash.as_str());
 
         let etag_to_check = if attempt == 0 {
             state.last_manifest_etag.clone()
@@ -397,6 +409,87 @@ pub fn sync(
             manifest_changed = true;
         }
 
+        // 词库、模板、分组：合并后写回本地与远端。
+        let glossary = metadata::sync_glossary(
+            transport,
+            key.as_ref(),
+            &glossary_local,
+            &glossary_hash,
+            remote_manifest.glossary.as_ref(),
+            state.known_glossary_hash.as_deref(),
+            force_reencrypt,
+            now,
+        )?;
+        if glossary.needs_apply {
+            meta.apply_glossary(glossary.merged.terms.clone())
+                .map_err(SyncError::corrupt)?;
+        }
+        if glossary.changed {
+            manifest_changed = true;
+            summary.updated_metadata = true;
+        }
+        if glossary.reference.is_some() {
+            next.glossary = glossary.reference.clone();
+        }
+
+        let templates = metadata::sync_templates(
+            transport,
+            key.as_ref(),
+            &templates_local,
+            &templates_hash,
+            remote_manifest.templates.as_ref(),
+            state.known_templates_hash.as_deref(),
+            force_reencrypt,
+            now,
+        )?;
+        if templates.needs_apply {
+            meta.apply_templates(templates.merged.templates.clone())
+                .map_err(SyncError::corrupt)?;
+        }
+        if templates.changed {
+            manifest_changed = true;
+            summary.updated_metadata = true;
+        }
+        if templates.reference.is_some() {
+            next.templates = templates.reference.clone();
+        }
+
+        let organization = metadata::sync_organization(
+            transport,
+            key.as_ref(),
+            &organization_local,
+            &organization_hash,
+            remote_manifest.organization.as_ref(),
+            state.known_org_hash.as_deref(),
+            force_reencrypt,
+            now,
+        )?;
+        if organization.needs_apply {
+            let sessions = organization
+                .merged
+                .sessions
+                .iter()
+                .map(|(id, entry)| {
+                    (
+                        id.clone(),
+                        crate::session::OrgSnapshot {
+                            group_id: entry.group_id.clone(),
+                            archived: entry.archived,
+                        },
+                    )
+                })
+                .collect();
+            meta.apply_organization(organization.merged.groups.clone(), sessions)
+                .map_err(SyncError::corrupt)?;
+        }
+        if organization.changed {
+            manifest_changed = true;
+            summary.updated_metadata = true;
+        }
+        if organization.reference.is_some() {
+            next.organization = organization.reference.clone();
+        }
+
         // 写回清单（乐观锁）；被别的设备抢先写了就再来一轮。
         let mut final_etag = remote_etag;
         if manifest_changed {
@@ -432,6 +525,19 @@ pub fn sync(
             .map(|(id, doc)| (id.clone(), known_item_of(doc)))
             .collect();
         state.deleted_sessions = prune_tombstones(deleted, now);
+
+        state.known_glossary_hash = Some(glossary.merged_hash);
+        state.known_glossary_ids = metadata::glossary_ids(&glossary.merged);
+        state.deleted_glossary_ids = prune_tombstones(glossary.merged.deleted_ids, now);
+
+        state.known_templates_hash = Some(templates.merged_hash);
+        state.known_template_ids = metadata::template_ids(&templates.merged);
+        state.deleted_template_ids = prune_tombstones(templates.merged.deleted_ids, now);
+
+        state.known_org_hash = Some(organization.merged_hash);
+        state.known_group_ids = metadata::organization_ids(&organization.merged);
+        state.deleted_group_ids = prune_tombstones(organization.merged.deleted_group_ids, now);
+
         save_state(state_path, &state)?;
         return Ok(summary);
     }
@@ -703,7 +809,8 @@ pub fn validate_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::{Session, TranscriptLine};
+    use crate::session::{OrgSnapshot, Session, SessionGroup, TranscriptLine};
+    use crate::templates::NoteTemplate;
     use std::sync::Mutex;
 
     /// 内存版远端：路径 → 字节，带递增 ETag。
@@ -871,6 +978,67 @@ mod tests {
 
     fn state_path(dir: &tempfile::TempDir) -> std::path::PathBuf {
         dir.path().join("sync-state.json")
+    }
+
+    /// 内存版元数据：词库、模板与分组。
+    #[derive(Default)]
+    struct MemMeta {
+        glossary: Mutex<Vec<crate::glossary::Term>>,
+        templates: Mutex<Vec<NoteTemplate>>,
+        groups: Mutex<Vec<SessionGroup>>,
+    }
+
+    impl MetadataSync for MemMeta {
+        fn glossary_terms(&self) -> Vec<crate::glossary::Term> {
+            self.glossary.lock().unwrap().clone()
+        }
+
+        fn apply_glossary(&self, terms: Vec<crate::glossary::Term>) -> Result<(), String> {
+            *self.glossary.lock().unwrap() = terms;
+            Ok(())
+        }
+
+        fn custom_templates(&self) -> Vec<NoteTemplate> {
+            self.templates.lock().unwrap().clone()
+        }
+
+        fn apply_templates(&self, templates: Vec<NoteTemplate>) -> Result<(), String> {
+            *self.templates.lock().unwrap() = templates;
+            Ok(())
+        }
+
+        fn organization(&self) -> (Vec<SessionGroup>, BTreeMap<String, OrgSnapshot>) {
+            (self.groups.lock().unwrap().clone(), BTreeMap::new())
+        }
+
+        fn apply_organization(
+            &self,
+            groups: Vec<SessionGroup>,
+            _sessions: BTreeMap<String, OrgSnapshot>,
+        ) -> Result<(), String> {
+            *self.groups.lock().unwrap() = groups;
+            Ok(())
+        }
+    }
+
+    /// 会话测试只关心会议本身，元数据用空的即可。
+    fn sync(
+        settings: &SyncSettings,
+        password: &str,
+        passphrase: Option<&str>,
+        transport: &MemTransport,
+        store: &MemStore,
+        state: &std::path::Path,
+    ) -> Result<SyncSummary, SyncError> {
+        super::sync(
+            settings,
+            password,
+            passphrase,
+            transport,
+            store,
+            &MemMeta::default(),
+            state,
+        )
     }
 
     #[test]
@@ -1109,5 +1277,82 @@ mod tests {
         let error = sync(&settings, "", None, &transport, &store, &state_path(&dir)).unwrap_err();
         assert_eq!(error.failure, SyncFailure::NotConfigured);
         assert!(transport.paths().is_empty());
+    }
+
+    #[test]
+    fn metadata_blobs_reach_the_other_device() {
+        let dir_one = tempfile::tempdir().unwrap();
+        let dir_two = tempfile::tempdir().unwrap();
+        let transport = MemTransport::default();
+
+        let store_one = MemStore::default();
+        store_one.add(session("s1", "带词库的会议"));
+        let meta_one = MemMeta::default();
+        meta_one
+            .glossary
+            .lock()
+            .unwrap()
+            .push(crate::glossary::Term {
+                term: "会译".into(),
+                aliases: vec!["汇译".into()],
+                misheard: Vec::new(),
+            });
+        meta_one.templates.lock().unwrap().push(NoteTemplate {
+            id: "my-1".into(),
+            name: "周会".into(),
+            built_in: false,
+            ..NoteTemplate::default()
+        });
+        meta_one.groups.lock().unwrap().push(SessionGroup {
+            id: "g1".into(),
+            name: "项目 A".into(),
+        });
+
+        let first = super::sync(
+            &settings(),
+            "pass",
+            None,
+            &transport,
+            &store_one,
+            &meta_one,
+            &state_path(&dir_one),
+        )
+        .unwrap();
+        assert!(first.updated_metadata);
+        assert!(transport.contains("meta/glossary.dat"));
+        assert!(transport.contains("meta/templates.dat"));
+        assert!(transport.contains("meta/organization.dat"));
+
+        // 第二台设备：会议与元数据都该拉下来。
+        let store_two = MemStore::default();
+        let meta_two = MemMeta::default();
+        let second = super::sync(
+            &settings(),
+            "pass",
+            None,
+            &transport,
+            &store_two,
+            &meta_two,
+            &state_path(&dir_two),
+        )
+        .unwrap();
+        assert_eq!(second.downloaded_sessions, 1);
+        assert!(second.updated_metadata);
+        assert_eq!(meta_two.glossary.lock().unwrap()[0].term, "会译");
+        assert_eq!(meta_two.templates.lock().unwrap()[0].name, "周会");
+        assert_eq!(meta_two.groups.lock().unwrap()[0].name, "项目 A");
+
+        // 再同步一次应无变化。
+        let third = super::sync(
+            &settings(),
+            "pass",
+            None,
+            &transport,
+            &store_two,
+            &meta_two,
+            &state_path(&dir_two),
+        )
+        .unwrap();
+        assert!(third.skipped_not_modified || !third.updated_metadata);
     }
 }
