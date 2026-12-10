@@ -446,7 +446,8 @@ UI 参考（只参考交互与信息结构）：
   - [ ] S3（阿里云 OSS / 腾讯 COS / R2 / MinIO）
   - [x] AES-256-GCM 端到端加密（`sync::crypto`：GZip + `HYE1` 线格式 + PBKDF2-SHA256 20 万次 + 密钥校验串）
   - [ ] 失败重试、状态展示
-  - [ ] 清单对账（会话 / 词库 / 模板 / 分组 / 声纹库的双向增量同步）
+  - [x] 清单对账·会话（`sync::engine::sync`：已结束会议双向增量、删除墓碑、`manifest.dat` 乐观锁重试、本地 `sync-state.json`）
+  - [ ] 元数据 blob 同步（词库 / 模板 / 分组 / 声纹库）
 - [ ] 配置配对
   - [ ] 二维码生成
   - [ ] 扫码/粘贴导入
@@ -474,6 +475,8 @@ UI 参考（只参考交互与信息结构）：
 
 - `huiyi-core::sync` 落地：`crypto`（GZip + AES-256-GCM `HYE1` 线格式、PBKDF2-SHA256 20 万次、密钥校验串、sha256 hex）、`settings`（6 个预设、地址/目录归一化、按 OSS/COS/R2/AWS 端点推断区域、必填项校验）、`transport`（`Transport` trait + `WebDavTransport`：PROPFIND 检测、逐级 MKCOL、ETag 条件 GET/PUT、路径百分号编码）、`models`（清单、加密头、本地同步状态、结果统计，时间均为 UTC 整秒 `Z`）。S3 传输与清单对账引擎留待下一轮。
 - core 133 个单测通过（sync 新增 22 项）。
+- 清单对账引擎 `sync::engine`：远端路径 `sessions/YYYY-MM/<id>.dat`；按 sha256 与墓碑判断双方改动，冲突时清单用 If-Match 重试 3 次；加密目录自动建 `meta/e2ee.json`，口令错/缺失分别报 `wrongPassphrase` / `passphraseRequired`。用内存传输与内存会议库覆盖：首次上传→无改动 304 跳过、第二台设备下载、本地删除同步到远端并传播给其他设备、远端删除回收本地、加密往返与错误口令、设置不全不发请求。
+- core 140 个单测通过（sync 共 29 项）。
 
 参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
 

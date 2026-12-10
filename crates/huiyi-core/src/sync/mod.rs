@@ -4,11 +4,13 @@
 //! 参考实现：`huiyi/src/HuiYi.Core/Sync/`。
 
 pub mod crypto;
+pub mod engine;
 pub mod models;
 pub mod settings;
 pub mod transport;
 
 pub use crypto::CryptoError;
+pub use engine::{sync, SessionSync, SyncCredentials, SyncError, E2EE_PATH, MANIFEST_PATH};
 pub use models::{
     BlobRef, E2eeHeader, LocalSyncItem, LocalSyncState, SessionEntry, SyncManifest, SyncState,
     SyncSummary,
