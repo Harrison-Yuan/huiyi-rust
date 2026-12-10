@@ -3,6 +3,7 @@
 pub mod ai;
 pub mod asr;
 pub mod audio;
+pub mod codec;
 pub mod diarize;
 pub mod error;
 pub mod export;
@@ -22,6 +23,7 @@ pub mod routing;
 pub mod session;
 pub mod settings;
 pub mod speakers;
+pub mod sync;
 pub mod templates;
 pub mod todos;
 pub mod translate;

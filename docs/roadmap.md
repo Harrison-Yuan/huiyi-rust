@@ -442,10 +442,11 @@ UI 参考（只参考交互与信息结构）：
 ## M8 同步、配对、更新、打包（P1/P2）
 
 - [ ] 云同步
-  - [ ] WebDAV
+  - [x] WebDAV（`sync::transport::WebDavTransport`：PROPFIND 检测、逐级 MKCOL、ETag 条件请求、未加引号 ETag 兼容）
   - [ ] S3（阿里云 OSS / 腾讯 COS / R2 / MinIO）
-  - [ ] AES-256-GCM 端到端加密
+  - [x] AES-256-GCM 端到端加密（`sync::crypto`：GZip + `HYE1` 线格式 + PBKDF2-SHA256 20 万次 + 密钥校验串）
   - [ ] 失败重试、状态展示
+  - [ ] 清单对账（会话 / 词库 / 模板 / 分组 / 声纹库的双向增量同步）
 - [ ] 配置配对
   - [ ] 二维码生成
   - [ ] 扫码/粘贴导入
@@ -468,6 +469,11 @@ UI 参考（只参考交互与信息结构）：
 - 装好的 `.app` 能自动更新到下一版本。
 - 公证后的 DMG 在另一台 Mac 上直接打开。
 - 同步后的记录在 Windows/Android 能读。
+
+验证记录（2026-12-10）：
+
+- `huiyi-core::sync` 落地：`crypto`（GZip + AES-256-GCM `HYE1` 线格式、PBKDF2-SHA256 20 万次、密钥校验串、sha256 hex）、`settings`（6 个预设、地址/目录归一化、按 OSS/COS/R2/AWS 端点推断区域、必填项校验）、`transport`（`Transport` trait + `WebDavTransport`：PROPFIND 检测、逐级 MKCOL、ETag 条件 GET/PUT、路径百分号编码）、`models`（清单、加密头、本地同步状态、结果统计，时间均为 UTC 整秒 `Z`）。S3 传输与清单对账引擎留待下一轮。
+- core 133 个单测通过（sync 新增 22 项）。
 
 参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
 

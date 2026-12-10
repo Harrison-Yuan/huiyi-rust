@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// 与 Swift 的 `.iso8601` 一致：UTC、整秒、以 `Z` 结尾。
-mod iso8601 {
+pub(crate) mod iso8601 {
     use chrono::{DateTime, Utc};
     use serde::{Deserialize, Deserializer, Serializer};
 

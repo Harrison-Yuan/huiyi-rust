@@ -8,6 +8,7 @@
 //!
 //! 密钥只从平台密钥存储读，日志不写密钥、朗读文本与音频内容。
 
+use crate::codec::{base64_decode, base64_encode, hex_decode};
 use crate::settings::{AppSettings, AiProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -867,78 +868,6 @@ fn short_error(text: &str) -> String {
         return "请求失败".into();
     }
     message.chars().take(200).collect()
-}
-
-const BASE64_TABLE: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        out.push(BASE64_TABLE[(b[0] >> 2) as usize] as char);
-        out.push(BASE64_TABLE[(((b[0] & 0b11) << 4) | (b[1] >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            BASE64_TABLE[(((b[1] & 0b1111) << 2) | (b[2] >> 6)) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            BASE64_TABLE[(b[2] & 0b111111) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
-    let mut buffer = 0u32;
-    let mut bits = 0u32;
-    for c in text.trim().bytes() {
-        if c == b'=' || c.is_ascii_whitespace() {
-            continue;
-        }
-        let value = match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return Err("返回的音频不是合法 base64".into()),
-        } as u32;
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-            buffer &= (1 << bits) - 1;
-        }
-    }
-    Ok(out)
-}
-
-fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
-    if text.len() % 2 != 0 {
-        return Err("返回的音频长度不对".into());
-    }
-    let mut out = Vec::with_capacity(text.len() / 2);
-    let bytes = text.as_bytes();
-    for pair in bytes.chunks(2) {
-        let high = (pair[0] as char)
-            .to_digit(16)
-            .ok_or_else(|| "返回的音频不是合法十六进制".to_string())?;
-        let low = (pair[1] as char)
-            .to_digit(16)
-            .ok_or_else(|| "返回的音频不是合法十六进制".to_string())?;
-        out.push((high * 16 + low) as u8);
-    }
-    Ok(out)
 }
 
 #[cfg(test)]
