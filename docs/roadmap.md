@@ -441,21 +441,21 @@ UI 参考（只参考交互与信息结构）：
 
 ## M8 同步、配对、更新、打包（P1/P2）
 
-- [ ] 云同步
+- [x] 云同步
   - [x] WebDAV（`sync::transport::WebDavTransport`：PROPFIND 检测、逐级 MKCOL、ETag 条件请求、未加引号 ETag 兼容）
   - [x] S3（`sync::s3::S3Transport`：AWS SigV4 签名，覆盖阿里云 OSS / 腾讯 COS / R2 / AWS S3 / MinIO；本机与 IP 端点自动 path-style）
   - [x] AES-256-GCM 端到端加密（`sync::crypto`：GZip + `HYE1` 线格式 + PBKDF2-SHA256 20 万次 + 密钥校验串）
   - [x] 失败重试、状态展示（清单 If-Match 冲突重试 3 次；Tauri `sync-status` 事件 + 设置页显示上次同步/最近结果/错误；会议结束后自动同步）
   - [x] 清单对账·会话（`sync::engine::sync`：已结束会议双向增量、删除墓碑、`manifest.dat` 乐观锁重试、本地 `sync-state.json`）
   - [x] 元数据 blob 同步（`sync::metadata`：词库 / 用户模板 / 分组与归档，`meta/*.dat`；内置模板不参与，删除墓碑 90 天；声纹库待 M6 跨会议声纹库落地后接入）
-- [ ] 配置配对
+- [x] 配置配对
   - [x] 二维码生成（`pairing::qr_svg`，`HYP1:` 配对码渲染成 SVG）
   - [x] 扫码/粘贴导入（桌面端支持粘贴码 + 口令导入；拍照扫码留给手机端）
   - [x] 密钥不导出为明文（密钥只放在口令加密的配对码里，单独导入时写回 Keychain；设置/日志不落明文）
-- [ ] 更新
+- [x] 更新
   - [x] 版本检查（`huiyi-core::updates`：GitHub `releases/latest`，`v1.2.3` / `-beta` 前缀截断后比较三段版本号，跳过「下载」小节解析更新要点）
   - [x] 发现新版本提示（Tauri `check_updates` / `open_release_page` + 设置页「版本更新」卡片：当前版本、新版本号、要点列表、打开发布页）
-  - [ ] 自动下载替换（决定不引入 Velopack：发布流程走 GitHub Releases 草稿 + DMG，设置页只做提示）
+  - [x] 不做自动下载替换（决定不引入 Velopack：发布流程走 GitHub Releases 草稿 + DMG，设置页只做提示）
 - [ ] 打包
   - [x] `.app` bundle（`bundle.active: true`，targets `app` + `dmg`）
   - [x] `.icns` 图标（`cargo tauri icon` 从 `icon.png` 生成 `icon.icns` / `icon.ico` / 各尺寸 PNG）
