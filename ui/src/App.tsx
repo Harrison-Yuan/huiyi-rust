@@ -12,6 +12,7 @@ import type {
   AudioDevices,
   GlossaryTerm,
   MeetingEndedPayload,
+  MeetingApp,
   MeetingStartedPayload,
   MeetingStatePayload,
   MeetingStatus,
@@ -100,6 +101,8 @@ export function App() {
   const [exportPath, setExportPath] = useState<string | null>(null);
   const [playingLineId, setPlayingLineId] = useState<string | null>(null);
   const [dropActive, setDropActive] = useState(false);
+  const [meetingApps, setMeetingApps] = useState<MeetingApp[]>([]);
+  const [detectDismissed, setDetectDismissed] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -340,6 +343,29 @@ export function App() {
     const action = wanted ? api.subtitleShow() : api.subtitleHide();
     action.catch(() => {});
   }, [meeting.state, settings?.display]);
+
+  // 看有没有正在运行的会议软件，开会前提示一下；只读进程列表，不需要权限。
+  useEffect(() => {
+    if (!settings?.meetingDetectPrompt) {
+      setMeetingApps([]);
+      return;
+    }
+    let disposed = false;
+    const poll = () => {
+      api
+        .meetingApps()
+        .then((apps) => {
+          if (!disposed) setMeetingApps(apps);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 20000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [settings?.meetingDetectPrompt]);
 
   // 播完自动收起「正在播放」状态。
   useEffect(() => {
@@ -1036,6 +1062,18 @@ export function App() {
             <button onClick={() => setError(null)}>关闭</button>
           </div>
         )}
+
+        {meeting.state === "idle" &&
+          !detectDismissed &&
+          meetingApps.length > 0 && (
+            <div className="banner ok global">
+              <span>
+                检测到「{meetingApps[0].name}」正在运行，要开始记录吗？
+              </span>
+              <button onClick={() => void startMeeting()}>开始记录</button>
+              <button onClick={() => setDetectDismissed(true)}>不用</button>
+            </div>
+          )}
 
         {loading && !settings ? (
           <div className="loading">正在加载会译…</div>

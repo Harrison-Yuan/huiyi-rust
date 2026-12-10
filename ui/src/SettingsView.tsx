@@ -242,12 +242,7 @@ export function SettingsView(props: Props) {
             onChange={(value) => props.onChange({ chinaMirror: value })}
           />
 
-          <Toggle
-            label="登录时启动"
-            hint="下一阶段接入 SMAppService 后生效。"
-            checked={settings.launchAtLogin}
-            onChange={(value) => props.onChange({ launchAtLogin: value })}
-          />
+          <LaunchAtLoginRow settings={settings} onChange={props.onChange} />
         </section>
 
         <SubtitleCard settings={settings} onChange={props.onChange} />
@@ -1164,6 +1159,38 @@ function formatSyncTime(value: string): string {
   const time = new Date(value);
   if (Number.isNaN(time.getTime())) return value;
   return time.toLocaleString();
+}
+
+function LaunchAtLoginRow({
+  settings,
+  onChange,
+}: {
+  settings: AppSettings;
+  onChange: (patch: Partial<AppSettings>) => void;
+}) {
+  const [error, setError] = useState<string | null>(null);
+
+  const apply = async (enabled: boolean) => {
+    setError(null);
+    try {
+      const actual = await api.setLaunchAtLogin(enabled);
+      onChange({ launchAtLogin: actual });
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  return (
+    <>
+      <Toggle
+        label="登录时启动"
+        hint="注册成系统登录项（SMAppService），随时能在「系统设置 → 通用 → 登录项」里关掉。"
+        checked={settings.launchAtLogin}
+        onChange={(value) => void apply(value)}
+      />
+      {error && <p className="error-text">{error}</p>}
+    </>
+  );
 }
 
 function SubtitleCard({

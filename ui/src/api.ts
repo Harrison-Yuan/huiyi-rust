@@ -7,6 +7,7 @@ import type {
   ExportResult,
   GlossaryTerm,
   InterpretResult,
+  MeetingApp,
   MeetingState,
   MeetingStatus,
   NoteTemplate,
@@ -161,4 +162,8 @@ export const api = {
   subtitleStyle: () => invoke<SubtitleStyle>("subtitle_style"),
   setHideFromCaptures: (enabled: boolean) =>
     invoke<void>("set_hide_from_captures", { enabled }),
+  launchAtLoginStatus: () => invoke<boolean>("launch_at_login_status"),
+  setLaunchAtLogin: (enabled: boolean) =>
+    invoke<boolean>("set_launch_at_login", { enabled }),
+  meetingApps: () => invoke<MeetingApp[]>("meeting_apps"),
 };

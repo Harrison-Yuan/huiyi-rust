@@ -398,3 +398,8 @@ export interface SubtitleStyle {
   fontSize: number;
   opacity: number;
 }
+
+export interface MeetingApp {
+  bundleId: string;
+  name: string;
+}

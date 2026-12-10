@@ -400,6 +400,34 @@ fn set_hide_from_captures(
     set_subtitle_capture_visibility(&app, enabled)
 }
 
+/// 登录启动：以系统登录项为准，不用 settings 里的值。
+#[tauri::command]
+fn launch_at_login_status() -> Result<bool, String> {
+    huiyi_platform::login_item::enabled()
+}
+
+#[tauri::command]
+fn set_launch_at_login(enabled: bool, state: State<'_, AppState>) -> Result<bool, String> {
+    huiyi_platform::login_item::set(enabled)?;
+    {
+        let mut settings = state
+            .settings
+            .lock()
+            .map_err(|_| "设置被占用".to_string())?;
+        settings.launch_at_login = enabled;
+        settings
+            .save(&state.paths.settings_file())
+            .map_err(|error| error.to_string())?;
+    }
+    huiyi_platform::login_item::enabled()
+}
+
+/// 正在运行的会议应用；界面用它提示「要不要开始记录」。
+#[tauri::command]
+fn meeting_apps() -> Vec<huiyi_platform::MeetingApp> {
+    huiyi_platform::running_meeting_apps()
+}
+
 #[tauri::command]
 fn app_info(state: State<'_, AppState>) -> AppInfo {
     AppInfo {
@@ -2568,8 +2596,10 @@ fn toggle_subtitle(app: &AppHandle) {
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开会译", true, None::<&str>)?;
     let subtitles = MenuItem::with_id(app, "subtitles", "显示/隐藏字幕", true, None::<&str>)?;
+    let start = MenuItem::with_id(app, "start", "开始会议", true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop", "结束会议", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &subtitles, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &subtitles, &start, &stop, &quit])?;
     TrayIconBuilder::new()
         .icon(tray_icon())
         .menu(&menu)
@@ -2577,6 +2607,18 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
             "subtitles" => toggle_subtitle(app),
+            "start" => {
+                let outcome = start_meeting(app.clone(), app.state::<AppState>());
+                match outcome {
+                    Ok(_) => show_main(app),
+                    Err(error) => eprintln!("tray start: {error}"),
+                }
+            }
+            "stop" => {
+                if let Err(error) = stop_meeting(app.clone(), app.state::<AppState>()) {
+                    eprintln!("tray stop: {error}");
+                }
+            }
             "quit" => {
                 // 退出前把同传切走的默认输入还原。
                 if let Some(state) = app.try_state::<AppState>() {
@@ -2771,6 +2813,9 @@ pub fn run() {
             subtitle_visible,
             subtitle_style,
             set_hide_from_captures,
+            launch_at_login_status,
+            set_launch_at_login,
+            meeting_apps,
             open_data_dir,
             create_demo_session,
         ])

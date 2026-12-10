@@ -515,10 +515,10 @@ UI 参考（只参考交互与信息结构）：
   - [ ] Carbon 组合键兜底
 - [ ] 系统集成
   - [x] 单实例（`tauri-plugin-single-instance`：第二次启动只唤起主窗口）
-  - [ ] 登录启动（SMAppService）
-  - [ ] 会议应用检测（NSWorkspace + CoreAudio）
+  - [x] 登录启动（`login_item`：`SMAppService.mainAppService` 的 register/unregister，状态以系统登录项为准；需 macOS 13）
+  - [x] 会议应用检测（`apps::running_meeting_apps` 读 NSWorkspace 进程列表，认 Zoom / 腾讯会议 / 飞书 / 钉钉 / Teams / Webex / FaceTime；界面在空闲时提示「要开始记录吗」；CoreAudio「谁在用麦克风」还没做）
   - [ ] 截图插图（screencapture / SCK）
-  - [ ] 菜单栏菜单（已有：打开会译 / 显示隐藏字幕 / 退出；还需要开始停止会议等）
+  - [x] 菜单栏菜单（打开会译 / 显示隐藏字幕 / 开始会议 / 结束会议 / 退出）
   - [ ] 通知
 
 验收：
@@ -535,6 +535,10 @@ UI 参考（只参考交互与信息结构）：
 - 单实例：接入 `tauri-plugin-single-instance`，第二次 `open Meetra.app` 后进程数仍为 1。
 - 菜单栏菜单加「显示/隐藏字幕」。
 - `cargo check -p huiyi-rust`、`npm --prefix ui run build`、`cargo tauri build --debug --bundles app` 均通过；启动 `.app` 后进程稳定运行，退出正常。未在 Zoom / 腾讯会议 / 录屏软件里肉眼确认防截屏与全屏置顶。
+- 登录启动 `huiyi-platform::login_item`：链接 `ServiceManagement` 框架，用 `objc2` 发消息调 `SMAppService.mainAppService` 的 `registerAndReturnError:` / `unregisterAndReturnError:`，状态读 `status`（1 已启用、2 待用户批准）。设置页开关直接调 `set_launch_at_login`，返回值以系统登录项为准并写回 `settings.json`；非 macOS 是空实现。未在真机注册验证（需要把 `.app` 放到 /Applications 再开机看）。
+- 会议应用检测 `huiyi-platform::apps`：`NSWorkspace.sharedWorkspace().runningApplications()` 遍历，按 bundle id 匹配 9 个常见会议软件，返回 `{bundleId, name}`；新增单测只验证不 panic 且字段非空。主窗口空闲时每 20 秒轮询（受 `meetingDetectPrompt` 控制），发现会议软件就在顶部提示「要开始记录吗」，可以直接开会议或忽略。
+- 菜单栏：加「开始会议」「结束会议」，直接复用 `start_meeting` / `stop_meeting`（走同一套事件与保存逻辑）；开始后顺带把主窗口叫到前台。
+- `cargo test -p huiyi-platform` 4 项通过（apps 新增 1 项）；`.app` 启动、退出正常。
 
 参考：`Native.cs`、`App.xaml.cs`、`SubtitleWindow.xaml.cs`、`NotesWindow.xaml.cs`、`ScreenSnipWindow.cs`、`MicUsers.cs`。
 
