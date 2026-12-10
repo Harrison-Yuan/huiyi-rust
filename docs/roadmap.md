@@ -445,7 +445,7 @@ UI 参考（只参考交互与信息结构）：
   - [x] WebDAV（`sync::transport::WebDavTransport`：PROPFIND 检测、逐级 MKCOL、ETag 条件请求、未加引号 ETag 兼容）
   - [x] S3（`sync::s3::S3Transport`：AWS SigV4 签名，覆盖阿里云 OSS / 腾讯 COS / R2 / AWS S3 / MinIO；本机与 IP 端点自动 path-style）
   - [x] AES-256-GCM 端到端加密（`sync::crypto`：GZip + `HYE1` 线格式 + PBKDF2-SHA256 20 万次 + 密钥校验串）
-  - [ ] 失败重试、状态展示
+  - [x] 失败重试、状态展示（清单 If-Match 冲突重试 3 次；Tauri `sync-status` 事件 + 设置页显示上次同步/最近结果/错误；会议结束后自动同步）
   - [x] 清单对账·会话（`sync::engine::sync`：已结束会议双向增量、删除墓碑、`manifest.dat` 乐观锁重试、本地 `sync-state.json`）
   - [x] 元数据 blob 同步（`sync::metadata`：词库 / 用户模板 / 分组与归档，`meta/*.dat`；内置模板不参与，删除墓碑 90 天；声纹库待 M6 跨会议声纹库落地后接入）
 - [ ] 配置配对
@@ -481,6 +481,8 @@ UI 参考（只参考交互与信息结构）：
 - core 145 个单测通过（sync 共 34 项）。
 - S3 传输 `sync::s3`：只签 `host` / `x-amz-content-sha256` / `x-amz-date` 三个头；虚拟主机风格与 path-style 均支持，端点已带 bucket 前缀时不重复拼接，本机/IP 端点强制 path-style；`HEAD` Bucket 做连接检测；`sync::transport_for` 按预设构造 WebDAV 或 S3 传输。签名用独立实现（Python hmac）算出的期望值做回归断言。未连真实 Bucket 验证（无云端密钥）。
 - core 150 个单测通过（sync 共 39 项）。
+- 同步接入桌面端：`AppSync` 把会议库、词库、模板、分组接到 `SessionSync` / `MetadataSync`；命令 `sync_presets` / `load_sync_settings` / `save_sync_settings` / `sync_secret_status` / `save_sync_secret` / `delete_sync_secret` / `test_sync_connection` / `sync_now` / `cloud_sync_status`；密钥只进 Keychain（`sync-webdav-password`、`sync-e2ee-passphrase`）；会议结束后在后台自动同步；设置页新增「云同步」卡片（平台预设、地址/目录/Bucket/区域/path-style、密钥与口令、加密开关、测试连接、立即同步、状态显示）。
+- `cargo check --workspace` 与 `npm --prefix ui run build` 通过。未连真实 WebDAV / Bucket 实机验证。
 
 参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
 

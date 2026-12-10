@@ -22,6 +22,11 @@ import type {
   VoiceCloneSettings,
   VoiceInfo,
   VoiceSample,
+  SyncPreset,
+  SyncSecretStatus,
+  SyncSettings,
+  SyncStatusInfo,
+  SyncSummary,
 } from "./types";
 
 export const api = {
@@ -127,4 +132,17 @@ export const api = {
     invoke<string>("voice_clone_enroll", { provider, samplePath, sampleText }),
   previewCloneVoice: (text?: string | null) =>
     invoke<PlaybackStatus>("preview_clone_voice", { text }),
+  syncPresets: () => invoke<SyncPreset[]>("sync_presets"),
+  loadSyncSettings: () => invoke<SyncSettings>("load_sync_settings"),
+  saveSyncSettings: (settings: SyncSettings) =>
+    invoke<SyncSettings>("save_sync_settings", { settings }),
+  syncSecretStatus: () => invoke<SyncSecretStatus>("sync_secret_status"),
+  saveSyncSecret: (kind: string, value: string) =>
+    invoke<void>("save_sync_secret", { kind, value }),
+  deleteSyncSecret: (kind: string) =>
+    invoke<void>("delete_sync_secret", { kind }),
+  testSyncConnection: (settings: SyncSettings) =>
+    invoke<void>("test_sync_connection", { settings }),
+  syncNow: () => invoke<SyncSummary>("sync_now"),
+  cloudSyncStatus: () => invoke<SyncStatusInfo>("cloud_sync_status"),
 };

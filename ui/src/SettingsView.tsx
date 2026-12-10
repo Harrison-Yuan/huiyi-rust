@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import type {
   AiProvider,
@@ -9,6 +10,11 @@ import type {
   GlossaryTerm,
   NoteTemplate,
   ProviderPreset,
+  SyncPreset,
+  SyncSecretStatus,
+  SyncSettings,
+  SyncStatusInfo,
+  SyncSummary,
   VirtualMicInfo,
   VoiceCloneKeyStatus,
   VoiceCloneProvider,
@@ -567,6 +573,10 @@ export function SettingsView(props: Props) {
         </section>
 
         <section className="card">
+          <SyncCard />
+        </section>
+
+        <section className="card">
           <VoiceCloneCard />
         </section>
 
@@ -591,6 +601,397 @@ export function SettingsView(props: Props) {
       </div>
     </div>
   );
+}
+
+function syncSummaryText(summary: SyncSummary): string {
+  if (summary.skippedNotModified) return "远端没有变化，已跳过";
+  const parts: string[] = [];
+  if (summary.uploadedSessions)
+    parts.push(`上传 ${summary.uploadedSessions} 场`);
+  if (summary.downloadedSessions)
+    parts.push(`下载 ${summary.downloadedSessions} 场`);
+  if (summary.deletedSessions) parts.push(`删除 ${summary.deletedSessions} 场`);
+  if (summary.updatedMetadata) parts.push("词库/模板/分组已更新");
+  return parts.length > 0 ? parts.join("，") : "没有需要同步的内容";
+}
+
+function SyncCard() {
+  const [presets, setPresets] = useState<SyncPreset[]>([]);
+  const [settings, setSettings] = useState<SyncSettings | null>(null);
+  const [secrets, setSecrets] = useState<SyncSecretStatus | null>(null);
+  const [status, setStatus] = useState<SyncStatusInfo | null>(null);
+  const [passwordInput, setPasswordInput] = useState("");
+  const [passphraseInput, setPassphraseInput] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([
+      api.syncPresets(),
+      api.loadSyncSettings(),
+      api.syncSecretStatus(),
+      api.cloudSyncStatus(),
+    ])
+      .then(([presetList, syncSettings, secretStatus, syncStatus]) => {
+        if (!alive) return;
+        setPresets(presetList);
+        setSettings(syncSettings);
+        setSecrets(secretStatus);
+        setStatus(syncStatus);
+      })
+      .catch((reason) => {
+        if (alive) setError(String(reason));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<SyncStatusInfo>("sync-status", (event) => {
+      setStatus(event.payload);
+    })
+      .then((stop) => {
+        unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
+  if (!settings) {
+    return (
+      <>
+        <h2>云同步</h2>
+        <p className="muted">正在读取同步设置…</p>
+        {error && <p className="error-text">{error}</p>}
+      </>
+    );
+  }
+
+  const preset = presets.find((item) => item.id === settings.preset);
+  const isS3 = preset?.kind === "S3";
+  const running = status?.running ?? false;
+
+  const saveSettings = async (next: SyncSettings) => {
+    setBusy("正在保存同步设置…");
+    setError(null);
+    try {
+      const saved = await api.saveSyncSettings(next);
+      setSettings(saved);
+      setMessage("同步设置已保存");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveSecret = async (kind: "password" | "passphrase") => {
+    const value = kind === "password" ? passwordInput : passphraseInput;
+    if (!value.trim()) return;
+    setBusy("正在保存密钥…");
+    setError(null);
+    try {
+      await api.saveSyncSecret(kind, value.trim());
+      setSecrets(await api.syncSecretStatus());
+      if (kind === "password") setPasswordInput("");
+      else setPassphraseInput("");
+      setMessage("密钥已保存到 Keychain");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const deleteSecret = async (kind: "password" | "passphrase") => {
+    setBusy("正在删除密钥…");
+    setError(null);
+    try {
+      await api.deleteSyncSecret(kind);
+      setSecrets(await api.syncSecretStatus());
+      setMessage("已删除保存的密钥");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const testConnection = async () => {
+    setBusy("正在连接远端…");
+    setError(null);
+    setMessage(null);
+    try {
+      await api.testSyncConnection(settings);
+      setMessage("连接成功");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const syncNow = async () => {
+    setBusy("正在同步…");
+    setError(null);
+    setMessage(null);
+    try {
+      const summary = await api.syncNow();
+      setMessage(`同步完成：${syncSummaryText(summary)}`);
+      setStatus(await api.cloudSyncStatus());
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      <div className="card-head">
+        <h2>云同步</h2>
+        <span className={`pill ${settings.enabled ? "green" : ""}`}>
+          {settings.enabled ? (running ? "同步中" : "已开启") : "未开启"}
+        </span>
+      </div>
+      <p className="muted">
+        把已结束的会议、词库、模板与分组同步到自己的 WebDAV
+        或对象存储；录音、密钥和日志从不上传。
+      </p>
+
+      <Toggle
+        label="开启云同步"
+        hint="会议结束后自动同步一次；也可以随时点「立即同步」。"
+        checked={settings.enabled}
+        onChange={(value) => setSettings({ ...settings, enabled: value })}
+      />
+
+      <Field label="平台">
+        <select
+          value={settings.preset}
+          onChange={(event) => {
+            const next = presets.find((item) => item.id === event.target.value);
+            if (!next) return;
+            setSettings({
+              ...settings,
+              preset: next.id,
+              serverUrl: next.defaultEndpoint || settings.serverUrl,
+              region: next.defaultRegion,
+              pathStyle: next.defaultPathStyle,
+            });
+          }}
+        >
+          {presets.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </Field>
+
+      <Field label={isS3 ? "Endpoint" : "WebDAV 地址"}>
+        <input
+          value={settings.serverUrl}
+          onChange={(event) =>
+            setSettings({ ...settings, serverUrl: event.target.value })
+          }
+          placeholder={
+            isS3
+              ? "https://oss-cn-hangzhou.aliyuncs.com"
+              : "https://dav.example.com/dav"
+          }
+          spellCheck={false}
+        />
+      </Field>
+
+      <Field label="远端目录">
+        <input
+          value={settings.remoteFolder}
+          onChange={(event) =>
+            setSettings({ ...settings, remoteFolder: event.target.value })
+          }
+          placeholder="HuiYiSync"
+          spellCheck={false}
+        />
+      </Field>
+
+      {isS3 && (
+        <>
+          <Field label="Bucket">
+            <input
+              value={settings.bucket}
+              onChange={(event) =>
+                setSettings({ ...settings, bucket: event.target.value })
+              }
+              placeholder="my-bucket"
+              spellCheck={false}
+            />
+          </Field>
+          <Field label="区域">
+            <input
+              value={settings.region}
+              onChange={(event) =>
+                setSettings({ ...settings, region: event.target.value })
+              }
+              placeholder="留空按 Endpoint 自动推断"
+              spellCheck={false}
+            />
+          </Field>
+          <Toggle
+            label="使用 path-style 地址"
+            hint="MinIO、Cloudflare R2 常用；OSS / COS 一般用虚拟主机风格。"
+            checked={settings.pathStyle}
+            onChange={(value) => setSettings({ ...settings, pathStyle: value })}
+          />
+        </>
+      )}
+
+      <Field label={isS3 ? "Access Key ID" : "用户名"}>
+        <input
+          value={settings.username}
+          onChange={(event) =>
+            setSettings({ ...settings, username: event.target.value })
+          }
+          placeholder={isS3 ? "Access Key" : "邮箱或账号"}
+          spellCheck={false}
+        />
+      </Field>
+
+      <Field label={isS3 ? "Secret Access Key" : "密码 / 应用密码"}>
+        <input
+          type="password"
+          value={passwordInput}
+          onChange={(event) => setPasswordInput(event.target.value)}
+          placeholder={
+            secrets?.password ? "已保存，输入新密钥可替换" : "粘贴密钥"
+          }
+          spellCheck={false}
+        />
+      </Field>
+      <div className="button-row">
+        <button
+          className="ghost"
+          onClick={() => void saveSecret("password")}
+          disabled={!!busy || !passwordInput.trim()}
+        >
+          保存密钥
+        </button>
+        <button
+          className="ghost"
+          onClick={() => void deleteSecret("password")}
+          disabled={!!busy || !secrets?.password}
+        >
+          删除密钥
+        </button>
+      </div>
+
+      <Toggle
+        label="端到端加密"
+        hint="同步内容先压缩再用 AES-256-GCM 加密；口令只存 Keychain，换设备要填同一个口令。"
+        checked={settings.encryptEnabled}
+        onChange={(value) =>
+          setSettings({ ...settings, encryptEnabled: value })
+        }
+      />
+      {settings.encryptEnabled && (
+        <>
+          <Field label="同步口令">
+            <input
+              type="password"
+              value={passphraseInput}
+              onChange={(event) => setPassphraseInput(event.target.value)}
+              placeholder={
+                secrets?.passphrase
+                  ? "已保存，输入新口令可替换"
+                  : "设置一个同步口令"
+              }
+              spellCheck={false}
+            />
+          </Field>
+          <div className="button-row">
+            <button
+              className="ghost"
+              onClick={() => void saveSecret("passphrase")}
+              disabled={!!busy || !passphraseInput.trim()}
+            >
+              保存口令
+            </button>
+            <button
+              className="ghost"
+              onClick={() => void deleteSecret("passphrase")}
+              disabled={!!busy || !secrets?.passphrase}
+            >
+              删除口令
+            </button>
+          </div>
+        </>
+      )}
+
+      <Toggle
+        label="自动同步"
+        hint="会议结束后在后台同步一次。"
+        checked={settings.autoSync}
+        onChange={(value) => setSettings({ ...settings, autoSync: value })}
+      />
+
+      <div className="button-row">
+        <button
+          className="primary"
+          onClick={() => void saveSettings(settings)}
+          disabled={!!busy}
+        >
+          保存设置
+        </button>
+        <button
+          className="ghost"
+          onClick={() => void testConnection()}
+          disabled={!!busy || running}
+        >
+          测试连接
+        </button>
+        <button
+          className="ghost"
+          onClick={() => void syncNow()}
+          disabled={!!busy || running || !settings.enabled}
+        >
+          立即同步
+        </button>
+      </div>
+
+      <dl className="info-list">
+        <dt>上次同步</dt>
+        <dd>
+          {status?.lastSyncAt
+            ? formatSyncTime(status.lastSyncAt)
+            : "还没有同步过"}
+        </dd>
+        <dt>最近结果</dt>
+        <dd>
+          {status?.lastError
+            ? status.lastError
+            : status?.lastSummary
+              ? syncSummaryText(status.lastSummary)
+              : "—"}
+        </dd>
+      </dl>
+
+      {busy && <p className="hint">{busy}</p>}
+      {message && <p className="hint">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </>
+  );
+}
+
+function formatSyncTime(value: string): string {
+  const time = new Date(value);
+  if (Number.isNaN(time.getTime())) return value;
+  return time.toLocaleString();
 }
 
 function VoiceCloneCard() {

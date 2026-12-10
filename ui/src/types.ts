@@ -320,3 +320,48 @@ export interface VoiceSample {
   path: string;
   seconds: number;
 }
+
+export interface SyncPreset {
+  id: string;
+  name: string;
+  kind: "WebDav" | "S3";
+  defaultEndpoint: string;
+  defaultRegion: string;
+  defaultPathStyle: boolean;
+  helpUrl?: string | null;
+}
+
+export interface SyncSettings {
+  enabled: boolean;
+  preset: string;
+  serverUrl: string;
+  remoteFolder: string;
+  username: string;
+  bucket: string;
+  region: string;
+  pathStyle: boolean;
+  autoSync: boolean;
+  encryptEnabled: boolean;
+  deviceId: string;
+}
+
+export interface SyncSecretStatus {
+  password: boolean;
+  passphrase: boolean;
+}
+
+export interface SyncSummary {
+  uploadedSessions: number;
+  downloadedSessions: number;
+  deletedSessions: number;
+  updatedMetadata: boolean;
+  skippedNotModified: boolean;
+}
+
+export interface SyncStatusInfo {
+  running: boolean;
+  lastSyncAt?: string | null;
+  lastSummary?: SyncSummary | null;
+  lastFailure?: string | null;
+  lastError?: string | null;
+}

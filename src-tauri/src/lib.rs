@@ -13,11 +13,12 @@ use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
 use huiyi_core::record;
 use huiyi_core::session::{
-    MeetingNotes, NoteItem, NoteTerm, Session, SessionGroup, SessionStore, SessionSummary,
-    TranscriptLine,
+    MeetingNotes, NoteItem, NoteTerm, OrgSnapshot, Session, SessionGroup, SessionStore,
+    SessionSummary, TranscriptLine,
 };
 use huiyi_core::settings::{AiProvider, AppSettings};
 use huiyi_core::speakers::{self, VoiceInfo};
+use huiyi_core::sync::{self, SyncFailure, SyncSettings, SyncSummary};
 use huiyi_core::templates::{NoteTemplate, TemplateStore};
 use huiyi_core::translate::{AiConfig, Kind, Translator};
 use huiyi_core::voice_clone::{self, VoiceCloneProviderInfo, VoiceCloneSettings};
@@ -49,6 +50,19 @@ pub struct AppState {
     pub ptt: Mutex<Option<PttSession>>,
     /// 录制「我的声音」的参考样本；停止后写成 WAV。
     pub voice_sample: Mutex<Option<PttSession>>,
+    /// 云同步最近一次结果；界面用它显示状态。
+    pub sync_status: Mutex<SyncStatusInfo>,
+}
+
+/// 一次同步的状态快照。
+#[derive(Clone, serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncStatusInfo {
+    pub running: bool,
+    pub last_sync_at: Option<String>,
+    pub last_summary: Option<SyncSummary>,
+    pub last_failure: Option<SyncFailure>,
+    pub last_error: Option<String>,
 }
 
 /// 一次按住说话采集：麦克风监听线程 + 累积的 16 kHz 单声道样本。
@@ -76,6 +90,7 @@ impl AppState {
             }
         };
         huiyi_core::log::debug("app: 启动 huiyi-rust");
+        let sync_status = read_sync_status(&paths.roaming.join("sync-state.json"));
         // 超过保留天数的本地录音在启动时清掉，不阻塞界面。
         let pruned = record::prune(&store, settings.audio_retention_days);
         if pruned > 0 {
@@ -101,6 +116,7 @@ impl AppState {
             ptt_player: Mutex::new(None),
             ptt: Mutex::new(None),
             voice_sample: Mutex::new(None),
+            sync_status: Mutex::new(sync_status),
         }
     }
 }
@@ -628,6 +644,7 @@ fn stop_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Str
             },
         );
         spawn_notes(&app, &state, finished);
+        spawn_auto_sync(&app);
     }
     Ok(saved)
 }
@@ -1713,6 +1730,311 @@ fn preview_clone_voice(
     })
 }
 
+/// 同步需要的本地数据：会议库 + 词库 + 模板 + 分组，直接读写现有文件。
+struct AppSync<'a> {
+    state: &'a AppState,
+}
+
+impl sync::SessionSync for AppSync<'_> {
+    fn sessions(&self) -> Vec<Session> {
+        let Ok(store) = self.state.store.lock() else {
+            return Vec::new();
+        };
+        store
+            .all()
+            .iter()
+            .filter(|session| session.ended_at.is_some() && !session.lines.is_empty())
+            .cloned()
+            .collect()
+    }
+
+    fn upsert(&self, session: &Session) -> Result<bool, String> {
+        let mut store = self
+            .state
+            .store
+            .lock()
+            .map_err(|_| "会议库被占用".to_string())?;
+        store.save(session).map_err(|error| error.to_string())?;
+        store.reload().map_err(|error| error.to_string())?;
+        Ok(true)
+    }
+
+    fn remove(&self, id: &str) -> Result<bool, String> {
+        let mut store = self
+            .state
+            .store
+            .lock()
+            .map_err(|_| "会议库被占用".to_string())?;
+        store.delete_session(id).map_err(|error| error.to_string())
+    }
+}
+
+impl sync::MetadataSync for AppSync<'_> {
+    fn glossary_terms(&self) -> Vec<Term> {
+        Glossary::load(&glossary_file(self.state)).terms
+    }
+
+    fn apply_glossary(&self, terms: Vec<Term>) -> Result<(), String> {
+        let path = glossary_file(self.state);
+        let mut glossary = Glossary::load(&path);
+        glossary.terms = terms;
+        glossary.save(&path).map_err(|error| error.to_string())
+    }
+
+    fn custom_templates(&self) -> Vec<NoteTemplate> {
+        templates_file(self.state).mine()
+    }
+
+    fn apply_templates(&self, templates: Vec<NoteTemplate>) -> Result<(), String> {
+        templates_file(self.state)
+            .save_mine(&templates)
+            .map_err(|error| error.to_string())
+    }
+
+    fn organization(&self) -> (Vec<SessionGroup>, std::collections::BTreeMap<String, OrgSnapshot>) {
+        let Ok(store) = self.state.store.lock() else {
+            return (Vec::new(), std::collections::BTreeMap::new());
+        };
+        store.export_organization()
+    }
+
+    fn apply_organization(
+        &self,
+        groups: Vec<SessionGroup>,
+        sessions: std::collections::BTreeMap<String, OrgSnapshot>,
+    ) -> Result<(), String> {
+        let mut store = self
+            .state
+            .store
+            .lock()
+            .map_err(|_| "会议库被占用".to_string())?;
+        store
+            .apply_organization(groups, sessions)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn read_sync_status(file: &std::path::Path) -> SyncStatusInfo {
+    let last_sync_at = std::fs::read_to_string(file)
+        .ok()
+        .and_then(|text| serde_json::from_str::<sync::LocalSyncState>(&text).ok())
+        .and_then(|state| state.last_sync_at)
+        .map(|at| at.format("%Y-%m-%dT%H:%M:%SZ").to_string());
+    SyncStatusInfo {
+        last_sync_at,
+        ..SyncStatusInfo::default()
+    }
+}
+
+fn set_sync_running(state: &AppState, running: bool) {
+    if let Ok(mut status) = state.sync_status.lock() {
+        status.running = running;
+    }
+}
+
+fn set_sync_status(state: &AppState, result: &Result<SyncSummary, sync::SyncError>) {
+    if let Ok(mut status) = state.sync_status.lock() {
+        match result {
+            Ok(summary) => {
+                status.last_sync_at = Some(chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string());
+                status.last_summary = Some(summary.clone());
+                status.last_failure = None;
+                status.last_error = None;
+            }
+            Err(error) => {
+                status.last_failure = Some(error.failure);
+                status.last_error = Some(error.message.clone());
+            }
+        }
+    }
+}
+
+fn emit_sync_status(app: &AppHandle, state: &AppState) {
+    if let Ok(status) = state.sync_status.lock() {
+        let _ = app.emit("sync-status", status.clone());
+    }
+}
+
+/// 用当前设置与密钥跑一次同步。
+fn run_sync(state: &AppState) -> Result<SyncSummary, sync::SyncError> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| sync::SyncError::new(SyncFailure::NotConfigured, "设置被占用"))?
+        .clone();
+    let config = SyncSettings::from_value(&settings.sync);
+    let password = state
+        .keys
+        .read(sync::PASSWORD_KEY_ID)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let passphrase = state.keys.read(sync::PASSPHRASE_KEY_ID).ok().flatten();
+    let transport = sync::transport_for(&config, &password)
+        .map_err(|error| sync::SyncError::new(error.failure, error.message))?;
+    let backend = AppSync { state };
+    let state_path = state.paths.roaming.join("sync-state.json");
+    sync::sync(
+        &config,
+        &password,
+        passphrase.as_deref(),
+        transport.as_ref(),
+        &backend,
+        &backend,
+        &state_path,
+    )
+}
+
+fn perform_sync(app: &AppHandle, state: &AppState) -> Result<SyncSummary, sync::SyncError> {
+    set_sync_running(state, true);
+    emit_sync_status(app, state);
+    let result = run_sync(state);
+    set_sync_status(state, &result);
+    set_sync_running(state, false);
+    emit_sync_status(app, state);
+    result
+}
+
+/// 会议结束后在后台自动同步一次；没开同步或没开自动同步就跳过。
+fn spawn_auto_sync(app: &AppHandle) {
+    let enabled = {
+        let state = app.state::<AppState>();
+        let enabled = match state.settings.lock() {
+            Ok(settings) => {
+                let config = SyncSettings::from_value(&settings.sync);
+                config.enabled && config.auto_sync
+            }
+            Err(_) => false,
+        };
+        enabled
+    };
+    if !enabled {
+        return;
+    }
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let state = handle.state::<AppState>();
+        if let Err(error) = perform_sync(&handle, &state) {
+            huiyi_core::log::debug(format!("sync: 自动同步失败（{}）", error.message));
+        }
+    });
+}
+
+#[tauri::command]
+fn sync_presets() -> Vec<sync::SyncPresetInfo> {
+    sync::PRESETS.to_vec()
+}
+
+#[tauri::command]
+fn load_sync_settings(state: State<'_, AppState>) -> Result<SyncSettings, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?;
+    Ok(SyncSettings::from_value(&settings.sync))
+}
+
+#[tauri::command]
+fn save_sync_settings(
+    mut settings: SyncSettings,
+    state: State<'_, AppState>,
+) -> Result<SyncSettings, String> {
+    settings.ensure_device_id();
+    let mut app = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?;
+    app.sync = settings.to_value();
+    app.save(&state.paths.settings_file())
+        .map_err(|error| error.to_string())?;
+    Ok(settings)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SyncSecretStatus {
+    password: bool,
+    passphrase: bool,
+}
+
+fn has_secret(state: &AppState, key_id: &str) -> bool {
+    state
+        .keys
+        .read(key_id)
+        .ok()
+        .flatten()
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn sync_secret_status(state: State<'_, AppState>) -> Result<SyncSecretStatus, String> {
+    Ok(SyncSecretStatus {
+        password: has_secret(&state, sync::PASSWORD_KEY_ID),
+        passphrase: has_secret(&state, sync::PASSPHRASE_KEY_ID),
+    })
+}
+
+#[tauri::command]
+fn save_sync_secret(kind: String, value: String, state: State<'_, AppState>) -> Result<(), String> {
+    let key_id = if kind == "passphrase" {
+        sync::PASSPHRASE_KEY_ID
+    } else {
+        sync::PASSWORD_KEY_ID
+    };
+    state
+        .keys
+        .save(key_id, &value)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn delete_sync_secret(kind: String, state: State<'_, AppState>) -> Result<(), String> {
+    let key_id = if kind == "passphrase" {
+        sync::PASSPHRASE_KEY_ID
+    } else {
+        sync::PASSWORD_KEY_ID
+    };
+    state
+        .keys
+        .remove(key_id)
+        .map_err(|error| error.to_string())
+}
+
+/// 只验证地址、Bucket、密钥与目录可用，不搬运任何数据。
+#[tauri::command(async)]
+fn test_sync_connection(settings: SyncSettings, state: State<'_, AppState>) -> Result<(), String> {
+    let password = state
+        .keys
+        .read(sync::PASSWORD_KEY_ID)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let passphrase = state.keys.read(sync::PASSPHRASE_KEY_ID).ok().flatten();
+    settings
+        .validate(Some(&password), passphrase.as_deref())
+        .map_err(|error| error.to_string())?;
+    let transport = sync::transport_for(&settings, &password)
+        .map_err(|error| error.message)?;
+    transport
+        .test_connection()
+        .map_err(|error| error.message)
+}
+
+#[tauri::command(async)]
+fn sync_now(app: AppHandle, state: State<'_, AppState>) -> Result<SyncSummary, String> {
+    perform_sync(&app, &state).map_err(|error| error.message)
+}
+
+#[tauri::command]
+fn cloud_sync_status(state: State<'_, AppState>) -> Result<SyncStatusInfo, String> {
+    state
+        .sync_status
+        .lock()
+        .map(|status| status.clone())
+        .map_err(|_| "同步状态被占用".to_string())
+}
+
 #[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     let path = &state.paths.roaming;
@@ -2006,6 +2328,15 @@ pub fn run() {
             voice_sample_stop,
             voice_clone_enroll,
             preview_clone_voice,
+            sync_presets,
+            load_sync_settings,
+            save_sync_settings,
+            sync_secret_status,
+            save_sync_secret,
+            delete_sync_secret,
+            test_sync_connection,
+            sync_now,
+            cloud_sync_status,
             open_data_dir,
             create_demo_session,
         ])
