@@ -9,6 +9,7 @@ use huiyi_core::keys::KeyStore;
 use huiyi_core::listen::{ListenEngine, SegmentEngine, SpeechSegment};
 use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions, MeetingState};
 use huiyi_core::models::{AsrModel, ModelStore};
+use huiyi_core::pairing::{self, PairingAiData, PairingPayload, PairingSyncData};
 use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
 use huiyi_core::record;
@@ -2035,6 +2036,225 @@ fn cloud_sync_status(state: State<'_, AppState>) -> Result<SyncStatusInfo, Strin
         .map_err(|_| "同步状态被占用".to_string())
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingCode {
+    pin: String,
+    code: String,
+    qr_svg: String,
+    has_sync: bool,
+    has_ai: bool,
+}
+
+/// 把当前云同步与 AI 设置（含密钥）打成一个口令保护的配对码。
+#[tauri::command]
+fn pairing_codes(
+    include_sync: bool,
+    include_ai: bool,
+    pin: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PairingCode, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let mut payload = PairingPayload::default();
+
+    if include_sync {
+        let config = SyncSettings::from_value(&settings.sync);
+        let password = state
+            .keys
+            .read(sync::PASSWORD_KEY_ID)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        if !config.server_url.trim().is_empty()
+            && !config.username.trim().is_empty()
+            && !password.trim().is_empty()
+        {
+            let passphrase = if config.encrypt_enabled {
+                state.keys.read(sync::PASSPHRASE_KEY_ID).ok().flatten()
+            } else {
+                None
+            };
+            payload.sync = Some(PairingSyncData {
+                preset: config.preset,
+                server_url: config.server_url,
+                remote_folder: config.remote_folder,
+                username: config.username,
+                bucket: config.bucket,
+                region: config.region,
+                path_style: config.path_style,
+                auto_sync: config.auto_sync,
+                encrypt_enabled: config.encrypt_enabled,
+                password: Some(password),
+                passphrase,
+            });
+        }
+    }
+
+    if include_ai {
+        if let Some(provider) = settings.active_provider() {
+            if !provider.base_url.trim().is_empty() && !provider.model.trim().is_empty() {
+                let key = state.keys.read(&provider.id).ok().flatten();
+                if provider.info().key_optional || key.is_some() {
+                    payload.ai = Some(PairingAiData {
+                        preset: provider.preset.clone(),
+                        name: provider.name.clone(),
+                        base_url: provider.base_url.clone(),
+                        model: provider.model.clone(),
+                        api_key: key,
+                    });
+                }
+            }
+        }
+    }
+
+    if payload.is_empty() {
+        return Err("没有可导出的配置：先填好云同步或 AI 服务".into());
+    }
+
+    let pin = pin
+        .map(|value| value.trim().to_string())
+        .filter(|value| value.chars().count() >= 4)
+        .unwrap_or_else(pairing::generate_pin);
+    let code = pairing::encode(&payload, &pin)?;
+    let qr_svg = pairing::qr_svg(&code)?;
+    Ok(PairingCode {
+        pin,
+        code,
+        qr_svg,
+        has_sync: payload.sync.is_some(),
+        has_ai: payload.ai.is_some(),
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PairingApplied {
+    sync_applied: bool,
+    ai_applied: bool,
+}
+
+/// 导入配对码：写回设置与 Keychain。
+#[tauri::command]
+fn pairing_import(
+    code: String,
+    pin: String,
+    state: State<'_, AppState>,
+) -> Result<PairingApplied, String> {
+    let payload = pairing::decode(&code, &pin).ok_or("配对码或口令不正确")?;
+    let mut settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?
+        .clone();
+    let mut applied = PairingApplied {
+        sync_applied: false,
+        ai_applied: false,
+    };
+
+    if let Some(sync_data) = payload.sync {
+        if !sync_data.server_url.trim().is_empty() && !sync_data.username.trim().is_empty() {
+            let mut config = SyncSettings::from_value(&settings.sync);
+            if !sync_data.preset.trim().is_empty() {
+                config.preset = sync_data.preset;
+            }
+            config.server_url = sync_data.server_url;
+            config.remote_folder = sync_data.remote_folder;
+            config.username = sync_data.username;
+            config.bucket = sync_data.bucket;
+            config.region = sync_data.region;
+            config.path_style = sync_data.path_style;
+            config.auto_sync = sync_data.auto_sync;
+            config.encrypt_enabled = sync_data.encrypt_enabled;
+            config.enabled = true;
+            config.ensure_device_id();
+            if let Some(password) = sync_data.password.filter(|value| !value.trim().is_empty()) {
+                state
+                    .keys
+                    .save(sync::PASSWORD_KEY_ID, &password)
+                    .map_err(|error| error.to_string())?;
+            }
+            if sync_data.encrypt_enabled {
+                if let Some(passphrase) =
+                    sync_data.passphrase.filter(|value| !value.trim().is_empty())
+                {
+                    state
+                        .keys
+                        .save(sync::PASSPHRASE_KEY_ID, &passphrase)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            settings.sync = config.to_value();
+            applied.sync_applied = true;
+        }
+    }
+
+    if let Some(ai_data) = payload.ai {
+        if !ai_data.base_url.trim().is_empty() && !ai_data.model.trim().is_empty() {
+            let preset = if ai_data.preset.trim().is_empty() {
+                "custom".to_string()
+            } else {
+                ai_data.preset.clone()
+            };
+            let existing = settings.providers.iter().position(|provider| {
+                provider.preset.eq_ignore_ascii_case(&preset)
+                    && provider
+                        .base_url
+                        .trim_end_matches('/')
+                        .eq_ignore_ascii_case(ai_data.base_url.trim_end_matches('/'))
+                    && provider.model.eq_ignore_ascii_case(&ai_data.model)
+            });
+            let id = match existing {
+                Some(index) => {
+                    if !ai_data.name.trim().is_empty() {
+                        settings.providers[index].name = ai_data.name.clone();
+                    }
+                    settings.providers[index].id.clone()
+                }
+                None => {
+                    let mut provider = AiProvider::from_preset(huiyi_core::providers::find_preset(
+                        &preset,
+                    ));
+                    provider.name = if ai_data.name.trim().is_empty() {
+                        provider.name.clone()
+                    } else {
+                        ai_data.name.clone()
+                    };
+                    provider.base_url = ai_data.base_url.clone();
+                    provider.model = ai_data.model.clone();
+                    let id = provider.id.clone();
+                    settings.providers.push(provider);
+                    id
+                }
+            };
+            if let Some(key) = ai_data.api_key.filter(|value| !value.trim().is_empty()) {
+                state
+                    .keys
+                    .save(&id, &key)
+                    .map_err(|error| error.to_string())?;
+            }
+            settings.active_provider_id = Some(id);
+            applied.ai_applied = true;
+        }
+    }
+
+    if !applied.sync_applied && !applied.ai_applied {
+        return Err("配对码里没有可用的配置".into());
+    }
+
+    settings
+        .save(&state.paths.settings_file())
+        .map_err(|error| error.to_string())?;
+    *state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())? = settings;
+    Ok(applied)
+}
+
 #[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     let path = &state.paths.roaming;
@@ -2337,6 +2557,8 @@ pub fn run() {
             test_sync_connection,
             sync_now,
             cloud_sync_status,
+            pairing_codes,
+            pairing_import,
             open_data_dir,
             create_demo_session,
         ])

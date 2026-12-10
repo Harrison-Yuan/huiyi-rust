@@ -449,9 +449,9 @@ UI 参考（只参考交互与信息结构）：
   - [x] 清单对账·会话（`sync::engine::sync`：已结束会议双向增量、删除墓碑、`manifest.dat` 乐观锁重试、本地 `sync-state.json`）
   - [x] 元数据 blob 同步（`sync::metadata`：词库 / 用户模板 / 分组与归档，`meta/*.dat`；内置模板不参与，删除墓碑 90 天；声纹库待 M6 跨会议声纹库落地后接入）
 - [ ] 配置配对
-  - [ ] 二维码生成
-  - [ ] 扫码/粘贴导入
-  - [ ] 密钥不导出
+  - [x] 二维码生成（`pairing::qr_svg`，`HYP1:` 配对码渲染成 SVG）
+  - [x] 扫码/粘贴导入（桌面端支持粘贴码 + 口令导入；拍照扫码留给手机端）
+  - [x] 密钥不导出为明文（密钥只放在口令加密的配对码里，单独导入时写回 Keychain；设置/日志不落明文）
 - [ ] 更新
   - [ ] Velopack macOS 更新
   - [ ] 发现新版本提示
@@ -483,6 +483,8 @@ UI 参考（只参考交互与信息结构）：
 - core 150 个单测通过（sync 共 39 项）。
 - 同步接入桌面端：`AppSync` 把会议库、词库、模板、分组接到 `SessionSync` / `MetadataSync`；命令 `sync_presets` / `load_sync_settings` / `save_sync_settings` / `sync_secret_status` / `save_sync_secret` / `delete_sync_secret` / `test_sync_connection` / `sync_now` / `cloud_sync_status`；密钥只进 Keychain（`sync-webdav-password`、`sync-e2ee-passphrase`）；会议结束后在后台自动同步；设置页新增「云同步」卡片（平台预设、地址/目录/Bucket/区域/path-style、密钥与口令、加密开关、测试连接、立即同步、状态显示）。
 - `cargo check --workspace` 与 `npm --prefix ui run build` 通过。未连真实 WebDAV / Bucket 实机验证。
+- 跨设备配对 `huiyi-core::pairing`：`HYP1:` + Base64Url(`[16B 盐][12B nonce][16B tag][AES-256-GCM(GZip(JSON))]`)，口令经 PBKDF2-SHA256 10 万次派生；`generate_pin` 生成 6 位数字；`qr_svg` 用 `qrcode` 渲染；Tauri `pairing_codes` / `pairing_import` 打包或写回云同步与 AI 配置（密钥经 Keychain 读写）；设置页「跨设备配对」卡片支持选择包含内容、生成/复制配对码、二维码展示、粘贴导入。单测覆盖往返、错误口令、篡改与短口令。
+- core 155 个单测通过（配对新增 5 项）。
 
 参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
 

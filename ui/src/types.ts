@@ -365,3 +365,16 @@ export interface SyncStatusInfo {
   lastFailure?: string | null;
   lastError?: string | null;
 }
+
+export interface PairingCode {
+  pin: string;
+  code: string;
+  qrSvg: string;
+  hasSync: boolean;
+  hasAi: boolean;
+}
+
+export interface PairingApplied {
+  syncApplied: boolean;
+  aiApplied: boolean;
+}

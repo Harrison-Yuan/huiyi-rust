@@ -16,6 +16,7 @@ pub mod log;
 pub mod meeting;
 pub mod models;
 pub mod notes;
+pub mod pairing;
 pub mod paths;
 pub mod providers;
 pub mod record;

@@ -9,6 +9,7 @@ import type {
   AudioDevices,
   GlossaryTerm,
   NoteTemplate,
+  PairingCode,
   ProviderPreset,
   SyncPreset,
   SyncSecretStatus,
@@ -577,6 +578,10 @@ export function SettingsView(props: Props) {
         </section>
 
         <section className="card">
+          <PairingCard />
+        </section>
+
+        <section className="card">
           <VoiceCloneCard />
         </section>
 
@@ -600,6 +605,166 @@ export function SettingsView(props: Props) {
         </section>
       </div>
     </div>
+  );
+}
+
+function PairingCard() {
+  const [includeSync, setIncludeSync] = useState(true);
+  const [includeAi, setIncludeAi] = useState(true);
+  const [pinInput, setPinInput] = useState("");
+  const [generated, setGenerated] = useState<PairingCode | null>(null);
+  const [importCode, setImportCode] = useState("");
+  const [importPin, setImportPin] = useState("");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const generate = async () => {
+    setBusy("正在生成配对码…");
+    setError(null);
+    setMessage(null);
+    try {
+      const code = await api.pairingCodes(
+        includeSync,
+        includeAi,
+        pinInput.trim() || null,
+      );
+      setGenerated(code);
+      setMessage("配对码已生成：另一台设备粘贴下面的内容并输入同一个口令");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const copyCode = async () => {
+    if (!generated) return;
+    try {
+      await navigator.clipboard.writeText(generated.code);
+      setMessage("配对码已复制");
+    } catch {
+      setError("复制失败，请手动选中配对码");
+    }
+  };
+
+  const runImport = async () => {
+    setBusy("正在导入配置…");
+    setError(null);
+    setMessage(null);
+    try {
+      const applied = await api.pairingImport(importCode, importPin);
+      const parts: string[] = [];
+      if (applied.syncApplied) parts.push("云同步");
+      if (applied.aiApplied) parts.push("AI 服务");
+      setMessage(`已导入：${parts.join("、")}`);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      <div className="card-head">
+        <h2>跨设备配对</h2>
+        <span className="pill">本地加密 · 不经服务器</span>
+      </div>
+      <p className="muted">
+        把云同步与 AI
+        服务的设置打包成一段口令保护的配对码，在另一台设备粘贴或扫码导入。
+        密钥只随配对码加密传输，不会明文落盘。
+      </p>
+
+      <Toggle
+        label="包含云同步设置"
+        hint="地址、账号与密钥会一起打包（未填完整时自动跳过）。"
+        checked={includeSync}
+        onChange={setIncludeSync}
+      />
+      <Toggle
+        label="包含 AI 服务"
+        hint="当前 AI 服务的地址、模型与密钥；没有密钥的自建服务也可以不带密钥导出。"
+        checked={includeAi}
+        onChange={setIncludeAi}
+      />
+
+      <Field label="配对口令">
+        <input
+          value={pinInput}
+          onChange={(event) => setPinInput(event.target.value)}
+          placeholder="至少 4 位；留空自动生成 6 位数字"
+          spellCheck={false}
+        />
+      </Field>
+      <div className="button-row">
+        <button
+          className="primary"
+          onClick={() => void generate()}
+          disabled={!!busy || (!includeSync && !includeAi)}
+        >
+          生成配对码
+        </button>
+      </div>
+
+      {generated && (
+        <>
+          <p className="hint">
+            口令：<b>{generated.pin}</b>
+            ；另一台设备导入时要输入同一个口令。
+          </p>
+          <div
+            className="pairing-qr"
+            // 二维码 SVG 由后端生成，只包含配对码文本。
+            dangerouslySetInnerHTML={{ __html: generated.qrSvg }}
+          />
+          <textarea
+            className="pairing-code"
+            readOnly
+            value={generated.code}
+            onFocus={(event) => event.target.select()}
+          />
+          <div className="button-row">
+            <button className="ghost" onClick={() => void copyCode()}>
+              复制配对码
+            </button>
+          </div>
+        </>
+      )}
+
+      <Field label="粘贴配对码">
+        <textarea
+          className="pairing-code"
+          value={importCode}
+          onChange={(event) => setImportCode(event.target.value)}
+          placeholder="粘贴以 HYP1: 开头的配对码"
+          spellCheck={false}
+        />
+      </Field>
+      <Field label="导入口令">
+        <input
+          type="password"
+          value={importPin}
+          onChange={(event) => setImportPin(event.target.value)}
+          placeholder="另一台设备生成配对码时的口令"
+          spellCheck={false}
+        />
+      </Field>
+      <div className="button-row">
+        <button
+          className="primary"
+          onClick={() => void runImport()}
+          disabled={!!busy || !importCode.trim() || importPin.trim().length < 4}
+        >
+          导入配置
+        </button>
+      </div>
+
+      {busy && <p className="hint">{busy}</p>}
+      {message && <p className="hint">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </>
   );
 }
 

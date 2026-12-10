@@ -18,6 +18,7 @@ flate2.workspace = true
 aes-gcm.workspace = true
 pbkdf2.workspace = true
 hmac.workspace = true
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 sherpa-onnx = "2"
 
 [dev-dependencies]

@@ -10,6 +10,8 @@ import type {
   MeetingState,
   MeetingStatus,
   NoteTemplate,
+  PairingApplied,
+  PairingCode,
   PlaybackStatus,
   ProviderPreset,
   Session,
@@ -145,4 +147,8 @@ export const api = {
     invoke<void>("test_sync_connection", { settings }),
   syncNow: () => invoke<SyncSummary>("sync_now"),
   cloudSyncStatus: () => invoke<SyncStatusInfo>("cloud_sync_status"),
+  pairingCodes: (includeSync: boolean, includeAi: boolean, pin?: string | null) =>
+    invoke<PairingCode>("pairing_codes", { includeSync, includeAi, pin }),
+  pairingImport: (code: string, pin: string) =>
+    invoke<PairingApplied>("pairing_import", { code, pin }),
 };
