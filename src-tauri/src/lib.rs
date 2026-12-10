@@ -14,8 +14,8 @@ use huiyi_core::paths::{paths, Paths};
 use huiyi_core::providers::{ProviderPreset, PRESETS};
 use huiyi_core::record;
 use huiyi_core::session::{
-    MeetingNotes, NoteItem, NoteTerm, OrgSnapshot, Session, SessionGroup, SessionStore,
-    SessionSummary, TranscriptLine,
+    MeetingNotes, MeetingSnapshot, NoteItem, NoteTerm, OrgSnapshot, Session, SessionGroup,
+    SessionStore, SessionSummary, TranscriptLine,
 };
 use huiyi_core::settings::{AiProvider, AppSettings};
 use huiyi_core::speakers::{self, VoiceInfo};
@@ -818,6 +818,10 @@ fn stop_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Str
                 session_id: session_id.clone(),
             },
         );
+        let _ = huiyi_platform::notify::notify(
+            "会议已保存",
+            &format!("{} · {} 句", finished.display_title(), finished.lines.len()),
+        );
         spawn_notes(&app, &state, finished);
         spawn_auto_sync(&app);
     }
@@ -879,6 +883,7 @@ fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
                 return;
             }
             huiyi_core::log::debug(format!("notes: 已生成 {session_id}"));
+            let _ = huiyi_platform::notify::notify("会议纪要已生成", &updated.display_title());
             let _ = handle.emit("notes-ready", NotesReadyPayload { session_id });
         });
 }
@@ -2460,6 +2465,78 @@ fn open_release_page(url: String) -> Result<(), String> {
         .map_err(|error| format!("无法打开浏览器：{error}"))
 }
 
+/// 截图插入的结果：属于哪场会议 + 截图本身的元数据。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotCreated {
+    session_id: String,
+    snapshot: MeetingSnapshot,
+}
+
+/// 选区截图插到当前会议；用户按 Esc 取消时返回错误。
+#[tauri::command]
+fn capture_snapshot(state: State<'_, AppState>) -> Result<SnapshotCreated, String> {
+    let (session_id, elapsed) = {
+        let mut guard = state
+            .meeting
+            .lock()
+            .map_err(|_| "会议状态被占用".to_string())?;
+        let controller = guard.as_mut().ok_or("先开始会议再截图")?;
+        (controller.id().to_string(), controller.elapsed_seconds())
+    };
+    let folder = state
+        .store
+        .lock()
+        .map_err(|_| "会议库被占用".to_string())?
+        .folder(&session_id);
+    let dir = folder.join("snapshots");
+    std::fs::create_dir_all(&dir).map_err(|error| format!("无法创建截图目录：{error}"))?;
+    let id = chrono::Utc::now().timestamp_millis().to_string();
+    let file_name = format!("snapshots/{id}.png");
+    huiyi_platform::snip::capture_interactive(&folder.join(&file_name))?;
+
+    let snapshot = MeetingSnapshot {
+        id,
+        t: (elapsed * 100.0).round() / 100.0,
+        file_name,
+        caption: None,
+        created_at: Utc::now(),
+    };
+    {
+        let mut guard = state
+            .meeting
+            .lock()
+            .map_err(|_| "会议状态被占用".to_string())?;
+        if let Some(controller) = guard.as_mut() {
+            controller.add_snapshot(snapshot.clone());
+        }
+    }
+    Ok(SnapshotCreated {
+        session_id,
+        snapshot,
+    })
+}
+
+/// 把会议文件夹里的截图读成 data URL，界面直接当图片显示。
+#[tauri::command]
+fn session_snapshot_data(
+    session_id: String,
+    file_name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let folder = state
+        .store
+        .lock()
+        .map_err(|_| "会议库被占用".to_string())?
+        .folder(&session_id);
+    let bytes = std::fs::read(folder.join(&file_name))
+        .map_err(|error| format!("读取截图失败：{error}"))?;
+    Ok(format!(
+        "data:image/png;base64,{}",
+        huiyi_core::codec::base64_encode(&bytes)
+    ))
+}
+
 #[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     let path = &state.paths.roaming;
@@ -2816,6 +2893,8 @@ pub fn run() {
             launch_at_login_status,
             set_launch_at_login,
             meeting_apps,
+            capture_snapshot,
+            session_snapshot_data,
             open_data_dir,
             create_demo_session,
         ])

@@ -18,6 +18,7 @@ import type {
   Session,
   SessionGroup,
   SessionSummary,
+  SnapshotCreated,
   SubtitleStyle,
   TodoEntry,
   VirtualMicInfo,
@@ -166,4 +167,7 @@ export const api = {
   setLaunchAtLogin: (enabled: boolean) =>
     invoke<boolean>("set_launch_at_login", { enabled }),
   meetingApps: () => invoke<MeetingApp[]>("meeting_apps"),
+  captureSnapshot: () => invoke<SnapshotCreated>("capture_snapshot"),
+  sessionSnapshotData: (sessionId: string, fileName: string) =>
+    invoke<string>("session_snapshot_data", { sessionId, fileName }),
 };

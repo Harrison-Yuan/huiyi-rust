@@ -103,6 +103,10 @@ export function App() {
   const [dropActive, setDropActive] = useState(false);
   const [meetingApps, setMeetingApps] = useState<MeetingApp[]>([]);
   const [detectDismissed, setDetectDismissed] = useState(false);
+  const [snapshots, setSnapshots] = useState<
+    Array<{ id: string; t: number; url: string }>
+  >([]);
+  const [snapshotBusy, setSnapshotBusy] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -260,6 +264,7 @@ export function App() {
         }));
         setMeetingLines([]);
         setPartials([]);
+        setSnapshots([]);
         setMeetingElapsed(0);
         setMeetingError(null);
       }),
@@ -293,6 +298,7 @@ export function App() {
     add(
       listen<MeetingEndedPayload>("meeting-ended", () => {
         setPartials([]);
+        setSnapshots([]);
         setMessage("会议已保存");
         api
           .refreshSessions()
@@ -760,6 +766,7 @@ export function App() {
       setMeetingElapsed(status.elapsedSeconds);
       setMeetingLines([]);
       setPartials([]);
+      setSnapshots([]);
       setView("live");
       setMessage("会议已开始");
     } catch (reason) {
@@ -799,6 +806,28 @@ export function App() {
       setMeetingError(readError(reason));
     } finally {
       setMeetingBusy(false);
+    }
+  };
+
+  const captureSnapshot = async () => {
+    setSnapshotBusy(true);
+    try {
+      const created = await api.captureSnapshot();
+      const url = await api.sessionSnapshotData(
+        created.sessionId,
+        created.snapshot.fileName,
+      );
+      setSnapshots((previous) => [
+        ...previous,
+        { id: created.snapshot.id, t: created.snapshot.t, url },
+      ]);
+      setMessage("截图已插入这场会议");
+    } catch (reason) {
+      const text = readError(reason);
+      if (text.includes("取消")) setMessage("已取消截图");
+      else setError(text);
+    } finally {
+      setSnapshotBusy(false);
     }
   };
 
@@ -1084,12 +1113,15 @@ export function App() {
             micEnabled={meeting.micEnabled}
             lines={meetingLines}
             partials={partials}
+            snapshots={snapshots}
+            snapshotBusy={snapshotBusy}
             busy={meetingBusy}
             error={meetingError}
             onStart={() => void startMeeting()}
             onPause={() => void togglePauseMeeting()}
             onStop={() => void stopMeeting()}
             onToggleMic={() => void toggleMeetingMic()}
+            onSnapshot={() => void captureSnapshot()}
             onDismissError={() => setMeetingError(null)}
           />
         ) : view === "records" ? (

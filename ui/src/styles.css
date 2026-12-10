@@ -1000,6 +1000,37 @@ select:focus {
   color: var(--danger);
 }
 
+.live-snips {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.live-snip {
+  margin: 0;
+  flex: 0 0 auto;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: 0 6px 16px rgba(20, 23, 35, 0.12);
+}
+
+.live-snip img {
+  display: block;
+  height: 84px;
+  width: auto;
+  max-width: 260px;
+  object-fit: cover;
+}
+
+.live-snip figcaption {
+  padding: 4px 8px;
+  color: var(--grey);
+  font-size: 11px;
+  text-align: right;
+}
+
 .live-body {
   flex: 1;
   min-height: 0;

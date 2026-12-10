@@ -403,3 +403,16 @@ export interface MeetingApp {
   bundleId: string;
   name: string;
 }
+
+export interface MeetingSnapshot {
+  id: string;
+  t: number;
+  fileName: string;
+  caption: string | null;
+  createdAt: string;
+}
+
+export interface SnapshotCreated {
+  sessionId: string;
+  snapshot: MeetingSnapshot;
+}

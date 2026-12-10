@@ -13,12 +13,16 @@ interface Props {
   micEnabled: boolean;
   lines: TranscriptLine[];
   partials: PartialLine[];
+  /** 已经插进这场会议的截图，`url` 是 data URL。 */
+  snapshots: Array<{ id: string; t: number; url: string }>;
+  snapshotBusy: boolean;
   busy: boolean;
   error: string | null;
   onStart: () => void;
   onPause: (paused: boolean) => void;
   onStop: () => void;
   onToggleMic: () => void;
+  onSnapshot: () => void;
   onDismissError: () => void;
 }
 
@@ -28,12 +32,15 @@ export function LiveView({
   micEnabled,
   lines,
   partials,
+  snapshots,
+  snapshotBusy,
   busy,
   error,
   onStart,
   onPause,
   onStop,
   onToggleMic,
+  onSnapshot,
   onDismissError,
 }: Props) {
   const running = state === "listening";
@@ -52,7 +59,9 @@ export function LiveView({
           </p>
         </div>
         <div className="live-status">
-          <span className={`live-dot ${running ? "on" : paused ? "paused" : ""}`} />
+          <span
+            className={`live-dot ${running ? "on" : paused ? "paused" : ""}`}
+          />
           <span>{running ? "收听中" : paused ? "已暂停" : "未开始"}</span>
           <b className="live-clock">{clock(elapsed)}</b>
         </div>
@@ -72,28 +81,57 @@ export function LiveView({
           </button>
         ) : (
           <>
-            <button className="primary" disabled={busy} onClick={() => onPause(running)}>
+            <button
+              className="primary"
+              disabled={busy}
+              onClick={() => onPause(running)}
+            >
               {running ? "暂停" : "继续"}
             </button>
             <button className="ghost" disabled={busy} onClick={onStop}>
               停止并保存
             </button>
-            <button className={`ghost ${micEnabled ? "" : "off"}`} onClick={onToggleMic}>
+            <button
+              className={`ghost ${micEnabled ? "" : "off"}`}
+              onClick={onToggleMic}
+            >
               {micEnabled ? "麦克风开" : "麦克风关"}
+            </button>
+            <button
+              className="ghost"
+              disabled={snapshotBusy}
+              onClick={onSnapshot}
+            >
+              {snapshotBusy ? "选区截图…" : "截图插入"}
             </button>
           </>
         )}
       </div>
 
+      {snapshots.length > 0 && (
+        <div className="live-snips">
+          {snapshots.map((snapshot) => (
+            <figure key={snapshot.id} className="live-snip">
+              <img src={snapshot.url} alt={`截图 ${clock(snapshot.t)}`} />
+              <figcaption>{clock(snapshot.t)}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+
       <div className="live-body">
         {lines.length === 0 && partials.length === 0 ? (
-          <div className="live-empty">{active ? "在等声音…" : "还没有逐字稿"}</div>
+          <div className="live-empty">
+            {active ? "在等声音…" : "还没有逐字稿"}
+          </div>
         ) : (
           <ol className="live-lines">
             {lines.map((line) => (
               <li key={line.id} className="live-line">
                 <span className="live-time">{clock(line.t)}</span>
-                <span className={`live-tag ${line.speaker === "me" ? "me" : "them"}`}>
+                <span
+                  className={`live-tag ${line.speaker === "me" ? "me" : "them"}`}
+                >
                   {line.speaker === "me" ? "麦克风" : "电脑"}
                 </span>
                 <p>{line.src}</p>
@@ -101,9 +139,14 @@ export function LiveView({
               </li>
             ))}
             {partials.map((partial) => (
-              <li key={`partial-${partial.source}`} className="live-line partial">
+              <li
+                key={`partial-${partial.source}`}
+                className="live-line partial"
+              >
                 <span className="live-time">{clock(partial.start)}</span>
-                <span className={`live-tag ${partial.source === "mic" ? "me" : "them"}`}>
+                <span
+                  className={`live-tag ${partial.source === "mic" ? "me" : "them"}`}
+                >
                   {partial.source === "mic" ? "麦克风" : "电脑"}
                 </span>
                 <div>

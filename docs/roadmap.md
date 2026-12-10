@@ -517,9 +517,9 @@ UI 参考（只参考交互与信息结构）：
   - [x] 单实例（`tauri-plugin-single-instance`：第二次启动只唤起主窗口）
   - [x] 登录启动（`login_item`：`SMAppService.mainAppService` 的 register/unregister，状态以系统登录项为准；需 macOS 13）
   - [x] 会议应用检测（`apps::running_meeting_apps` 读 NSWorkspace 进程列表，认 Zoom / 腾讯会议 / 飞书 / 钉钉 / Teams / Webex / FaceTime；界面在空闲时提示「要开始记录吗」；CoreAudio「谁在用麦克风」还没做）
-  - [ ] 截图插图（screencapture / SCK）
+  - [x] 截图插图（`snip::capture_interactive` 调 `screencapture -i` 选区截图，存进会议文件夹 `snapshots/`；实时面板显示缩略图，结束会议时随 `session.json` 的 `snapshots` 落盘）
   - [x] 菜单栏菜单（打开会译 / 显示隐藏字幕 / 开始会议 / 结束会议 / 退出）
-  - [ ] 通知
+  - [x] 通知（`notify::notify` 走 `NSUserNotification`：会议已保存、纪要已生成各提示一次）
 
 验收：
 
@@ -539,6 +539,9 @@ UI 参考（只参考交互与信息结构）：
 - 会议应用检测 `huiyi-platform::apps`：`NSWorkspace.sharedWorkspace().runningApplications()` 遍历，按 bundle id 匹配 9 个常见会议软件，返回 `{bundleId, name}`；新增单测只验证不 panic 且字段非空。主窗口空闲时每 20 秒轮询（受 `meetingDetectPrompt` 控制），发现会议软件就在顶部提示「要开始记录吗」，可以直接开会议或忽略。
 - 菜单栏：加「开始会议」「结束会议」，直接复用 `start_meeting` / `stop_meeting`（走同一套事件与保存逻辑）；开始后顺带把主窗口叫到前台。
 - `cargo test -p huiyi-platform` 4 项通过（apps 新增 1 项）；`.app` 启动、退出正常。
+- 截图插图：`MeetingSnapshot` 早就在 `session.json` 里预留了字段，这次接上产出端。`snip` 用系统 `screencapture -i -x -t png`（十字选区、Esc 取消都是系统行为），命令 `capture_snapshot` 在会议进行中截图存到会话文件夹 `snapshots/<毫秒时间戳>.png`，同时 `MeetingController::add_snapshot` 写进内存里的 session，结束会议时随 `session.json` 落盘；`session_snapshot_data` 把 PNG 读成 data URL 给界面当缩略图。实时面板新增「截图插入」按钮与截图条（带时间戳），Esc 取消只提示不报错。
+- 通知：`notify` 用 `NSUserNotification`（免授权弹窗），会议保存后提示「会议已保存 · 标题 · 句数」，纪要生成后提示「会议纪要已生成 · 标题」；相关 API 已被 Apple 标记废弃，代码里加了 `#[allow(deprecated)]`。
+- 验证：`cargo check -p huiyi-rust`、`npm --prefix ui run build`、`cargo tauri build --debug --bundles app` 通过；`cargo test -p huiyi-core` 连跑 5 次均 159 项通过（首跑出现过 1 次偶发失败，未复现）；`.app` 启动、退出正常。交互式截图与系统通知需要人工点一次确认。
 
 参考：`Native.cs`、`App.xaml.cs`、`SubtitleWindow.xaml.cs`、`NotesWindow.xaml.cs`、`ScreenSnipWindow.cs`、`MicUsers.cs`。
 

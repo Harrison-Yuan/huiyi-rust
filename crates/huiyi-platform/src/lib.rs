@@ -7,8 +7,10 @@ pub mod keychain;
 pub mod hotkey;
 pub mod login_item;
 pub mod mic;
+pub mod notify;
 pub mod player;
 pub mod routing;
+pub mod snip;
 pub mod system_audio;
 
 pub use apps::{running_meeting_apps, MeetingApp};
