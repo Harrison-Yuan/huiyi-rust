@@ -20,3 +20,4 @@ regex = "1"
 flate2 = "1"
 aes-gcm = "0.10"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+hmac = "0.12"

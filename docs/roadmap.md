@@ -443,7 +443,7 @@ UI 参考（只参考交互与信息结构）：
 
 - [ ] 云同步
   - [x] WebDAV（`sync::transport::WebDavTransport`：PROPFIND 检测、逐级 MKCOL、ETag 条件请求、未加引号 ETag 兼容）
-  - [ ] S3（阿里云 OSS / 腾讯 COS / R2 / MinIO）
+  - [x] S3（`sync::s3::S3Transport`：AWS SigV4 签名，覆盖阿里云 OSS / 腾讯 COS / R2 / AWS S3 / MinIO；本机与 IP 端点自动 path-style）
   - [x] AES-256-GCM 端到端加密（`sync::crypto`：GZip + `HYE1` 线格式 + PBKDF2-SHA256 20 万次 + 密钥校验串）
   - [ ] 失败重试、状态展示
   - [x] 清单对账·会话（`sync::engine::sync`：已结束会议双向增量、删除墓碑、`manifest.dat` 乐观锁重试、本地 `sync-state.json`）
@@ -479,6 +479,8 @@ UI 参考（只参考交互与信息结构）：
 - core 140 个单测通过（sync 共 29 项）。
 - 元数据同步 `sync::metadata`：词库按术语文本、模板按 id、分组按 id 对账；同 id 冲突以改动方为准，词库额外合并别名/误听写法，分组按名字去重并把会议条目映射到保留的分组；合并结果写回本地（`Glossary.terms` / `TemplateStore.save_mine` / `SessionStore.apply_organization`）。单测覆盖墓碑、三类合并与「甲设备加词库/模板/分组 → 乙设备拉到」。注意：元数据 payload 目前是本项目自己的 JSON 形状，与 Windows 端的 `GlossaryTerm` 字段不完全一致，跨端读取词库留待后续对齐。
 - core 145 个单测通过（sync 共 34 项）。
+- S3 传输 `sync::s3`：只签 `host` / `x-amz-content-sha256` / `x-amz-date` 三个头；虚拟主机风格与 path-style 均支持，端点已带 bucket 前缀时不重复拼接，本机/IP 端点强制 path-style；`HEAD` Bucket 做连接检测；`sync::transport_for` 按预设构造 WebDAV 或 S3 传输。签名用独立实现（Python hmac）算出的期望值做回归断言。未连真实 Bucket 验证（无云端密钥）。
+- core 150 个单测通过（sync 共 39 项）。
 
 参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
 

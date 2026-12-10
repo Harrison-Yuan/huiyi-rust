@@ -17,6 +17,7 @@ regex.workspace = true
 flate2.workspace = true
 aes-gcm.workspace = true
 pbkdf2.workspace = true
+hmac.workspace = true
 sherpa-onnx = "2"
 
 [dev-dependencies]

@@ -7,12 +7,14 @@ pub mod crypto;
 pub mod engine;
 pub mod metadata;
 pub mod models;
+pub mod s3;
 pub mod settings;
 pub mod transport;
 
 pub use crypto::CryptoError;
 pub use engine::{sync, SessionSync, SyncCredentials, SyncError, E2EE_PATH, MANIFEST_PATH};
-pub use metadata::{MetadataSync, ORGANIZATION_PATH, GLOSSARY_PATH, TEMPLATES_PATH};
+pub use metadata::{MetadataSync, GLOSSARY_PATH, ORGANIZATION_PATH, TEMPLATES_PATH};
+pub use s3::S3Transport;
 pub use models::{
     BlobRef, E2eeHeader, LocalSyncItem, LocalSyncState, SessionEntry, SyncManifest, SyncState,
     SyncSummary,
@@ -25,3 +27,27 @@ pub use transport::{
     Blob, BlobStatus, PutResult, PutStatus, SyncFailure, Transport, TransportError,
     WebDavTransport,
 };
+
+/// 按设置构造传输层：WebDAV 或 S3 兼容存储。
+pub fn transport_for(
+    settings: &SyncSettings,
+    secret: &str,
+) -> Result<Box<dyn Transport>, TransportError> {
+    match settings.backend_kind() {
+        SyncBackendKind::WebDav => Ok(Box::new(WebDavTransport::new(
+            &settings.normalized_server_url(),
+            &settings.normalized_folder(),
+            settings.username.trim(),
+            secret,
+        )?)),
+        SyncBackendKind::S3 => Ok(Box::new(S3Transport::new(
+            &settings.normalized_server_url(),
+            &settings.bucket,
+            &settings.effective_region(),
+            &settings.normalized_folder(),
+            settings.username.trim(),
+            secret,
+            settings.path_style,
+        )?)),
+    }
+}

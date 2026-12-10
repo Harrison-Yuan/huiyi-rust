@@ -4,7 +4,6 @@
 //! 处理各家 WebDAV 的小毛病：未加引号的 ETag、幂等 MKCOL（201/405 都算成功）、
 //! 逐级创建父目录避免 409。
 
-use super::settings::SyncBackendKind;
 use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -45,7 +44,11 @@ impl TransportError {
         }
     }
 
-    fn with_status(failure: SyncFailure, message: impl Into<String>, status: u16) -> Self {
+    pub(crate) fn with_status(
+        failure: SyncFailure,
+        message: impl Into<String>,
+        status: u16,
+    ) -> Self {
         Self {
             failure,
             message: message.into(),
@@ -161,25 +164,6 @@ impl WebDavTransport {
             authorization,
             known_dirs: Mutex::new(HashSet::new()),
         })
-    }
-
-    /// 按后端类型构造传输；WebDAV 之外的先报未实现。
-    pub fn for_backend(
-        kind: SyncBackendKind,
-        server_url: &str,
-        remote_folder: &str,
-        username: &str,
-        secret: &str,
-    ) -> Result<Self, TransportError> {
-        match kind {
-            SyncBackendKind::WebDav => {
-                Self::new(server_url, remote_folder, username, secret)
-            }
-            SyncBackendKind::S3 => Err(TransportError::new(
-                SyncFailure::NotConfigured,
-                "S3 同步还没有接入",
-            )),
-        }
     }
 
     fn url_for(&self, relative: &str, is_directory: bool) -> Result<reqwest::Url, TransportError> {
