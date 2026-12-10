@@ -29,6 +29,7 @@ import type {
   SyncSettings,
   SyncStatusInfo,
   SyncSummary,
+  UpdateCheck,
 } from "./types";
 
 export const api = {
@@ -151,4 +152,6 @@ export const api = {
     invoke<PairingCode>("pairing_codes", { includeSync, includeAi, pin }),
   pairingImport: (code: string, pin: string) =>
     invoke<PairingApplied>("pairing_import", { code, pin }),
+  checkUpdates: () => invoke<UpdateCheck>("check_updates"),
+  openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
 };

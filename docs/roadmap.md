@@ -453,17 +453,17 @@ UI 参考（只参考交互与信息结构）：
   - [x] 扫码/粘贴导入（桌面端支持粘贴码 + 口令导入；拍照扫码留给手机端）
   - [x] 密钥不导出为明文（密钥只放在口令加密的配对码里，单独导入时写回 Keychain；设置/日志不落明文）
 - [ ] 更新
-  - [ ] Velopack macOS 更新
-  - [ ] 发现新版本提示
-  - [ ] 版本检查
+  - [x] 版本检查（`huiyi-core::updates`：GitHub `releases/latest`，`v1.2.3` / `-beta` 前缀截断后比较三段版本号，跳过「下载」小节解析更新要点）
+  - [x] 发现新版本提示（Tauri `check_updates` / `open_release_page` + 设置页「版本更新」卡片：当前版本、新版本号、要点列表、打开发布页）
+  - [ ] 自动下载替换（决定不引入 Velopack：发布流程走 GitHub Releases 草稿 + DMG，设置页只做提示）
 - [ ] 打包
-  - [ ] `.app` bundle
-  - [ ] `.icns` 图标
-  - [ ] Info.plist / entitlements
-  - [ ] Developer ID 签名 + 公证
-  - [ ] DMG / zip
-  - [ ] CI macOS job
-  - [ ] checksums
+  - [x] `.app` bundle（`bundle.active: true`，targets `app` + `dmg`）
+  - [x] `.icns` 图标（`cargo tauri icon` 从 `icon.png` 生成 `icon.icns` / `icon.ico` / 各尺寸 PNG）
+  - [x] Info.plist / entitlements（`src-tauri/Info.plist` 麦克风 + 屏幕录制说明；`src-tauri/entitlements.plist` 音频输入）
+  - [ ] Developer ID 签名 + 公证（CI 已接 `APPLE_SIGNING_IDENTITY` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`，需要证书后在真机验证）
+  - [x] DMG（debug 构建已验证产出 `Meetra_0.1.0_x64.dmg`，带 Applications 快捷方式；zip 暂不需要）
+  - [x] CI macOS job（`.github/workflows/release.yml`：tag `v*` 触发，macos-14 构建 + 上传 DMG + 草稿发布）
+  - [x] checksums（CI 里 `shasum -a 256` 生成 `checksums.txt` 一并上传）
 
 验收：
 
@@ -485,6 +485,13 @@ UI 参考（只参考交互与信息结构）：
 - `cargo check --workspace` 与 `npm --prefix ui run build` 通过。未连真实 WebDAV / Bucket 实机验证。
 - 跨设备配对 `huiyi-core::pairing`：`HYP1:` + Base64Url(`[16B 盐][12B nonce][16B tag][AES-256-GCM(GZip(JSON))]`)，口令经 PBKDF2-SHA256 10 万次派生；`generate_pin` 生成 6 位数字；`qr_svg` 用 `qrcode` 渲染；Tauri `pairing_codes` / `pairing_import` 打包或写回云同步与 AI 配置（密钥经 Keychain 读写）；设置页「跨设备配对」卡片支持选择包含内容、生成/复制配对码、二维码展示、粘贴导入。单测覆盖往返、错误口令、篡改与短口令。
 - core 155 个单测通过（配对新增 5 项）。
+- 版本检查 `huiyi-core::updates`：`fetch_latest` 读 GitHub `releases/latest`（UA `Meetra-Updater/1.0`，12 秒超时，404 视为「还没有发布版本」）；`parse_version` 去 `v` 前缀、截断 `-beta` / `+` 后比三段；`bullets` 跳过「下载」小节、遇 `---` 停止、去掉行尾链接与加粗；预览版/draft 直接报错。Tauri 命令 `check_updates`（`spawn_blocking` 调 `updates::check("Harrison-Yuan/huiyi-rust", VERSION)`）与 `open_release_page`（只放行 http/https）；设置页新增「版本更新」卡片，展示当前版本、发现的新版本号、要点列表、打开发布页，检查失败只提示不下载。
+- core 159 个单测通过（updates 新增 4 项）。
+- 打包：`bundle.active = true`，targets `app` + `dmg`；用 `cargo tauri icon` 从 `icon.png` 生成 `icon.icns` / `icon.ico` / 各尺寸 PNG（删掉用不到的 iOS/Android 图）；`src-tauri/Info.plist` 原有的麦克风与屏幕录制说明被正确合并进 `Contents/Info.plist`；新增 `src-tauri/entitlements.plist`（`com.apple.security.device.audio-input`），`signingIdentity: "-"` 让本机构建走 ad-hoc 签名（CI 里 `APPLE_SIGNING_IDENTITY` 会覆盖它）。
+- 本机（Intel + 只装 Command Line Tools + macOS 26 SDK）首次 `cargo tauri build` 在链接 `screencapturekit` 的 Swift 桥接时失败：缺少 `__swift_FORCE_LOAD_$_swiftCompatibility56`，因为 CLT 的 Swift 兼容库不在默认搜索路径。`src-tauri/build.rs` 里在目录存在时补一条 `-L /Library/Developer/CommandLineTools/usr/lib/swift/macosx`；同时把 `minimumSystemVersion` 从 11.0 提到 13.0（ScreenCaptureKit 本身就要 13）。
+- 验证结果：`cargo tauri build --debug --bundles app` 产出 `Meetra.app`，`codesign -dv` 显示 `adhoc,runtime`（hardened runtime），`codesign -d --entitlements` 里只有音频输入，`codesign --verify --deep --strict` 通过；`--bundles dmg` 产出 `Meetra_0.1.0_x64.dmg`（24 MB，debug）。未做 Developer ID 签名与公证（需证书，CI 已接四个 `APPLE_*` secret）。
+- `.github/workflows/release.yml`：tag `v*` 或手动触发 → macos-14 构建 → `shasum -a 256` 生成 `checksums.txt` → 上传 artifact → 以草稿发布 DMG + 校验和，草稿正文预置「更新 / 下载」小节（正好是 `updates::bullets` 能解析的形状）。
+- `cargo check -p huiyi-rust` 与 `npm --prefix ui run build` 通过。
 
 参考：`Sync/`、`ConfigPairing.cs`、`Updates.cs`、`scripts/package.ps1`、`.github/workflows/release.yml`。
 

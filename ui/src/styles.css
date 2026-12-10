@@ -866,6 +866,14 @@ select:focus {
   font-size: 12px;
 }
 
+.update-notes {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--grey);
+  font-size: 12px;
+  line-height: 1.8;
+}
+
 .level-track {
   height: 10px;
   border-radius: 999px;

@@ -16,6 +16,7 @@ import type {
   SyncSettings,
   SyncStatusInfo,
   SyncSummary,
+  UpdateCheck,
   VirtualMicInfo,
   VoiceCloneKeyStatus,
   VoiceCloneProvider,
@@ -583,6 +584,10 @@ export function SettingsView(props: Props) {
 
         <section className="card">
           <VoiceCloneCard />
+        </section>
+
+        <section className="card">
+          <UpdateCard version={props.info?.version ?? null} />
         </section>
 
         <section className="card">
@@ -1157,6 +1162,83 @@ function formatSyncTime(value: string): string {
   const time = new Date(value);
   if (Number.isNaN(time.getTime())) return value;
   return time.toLocaleString();
+}
+
+function UpdateCard({ version }: { version: string | null }) {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<UpdateCheck | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const check = async () => {
+    setChecking(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const found = await api.checkUpdates();
+      setResult(found);
+      if (!found.hasUpdate) setMessage(`已是最新版本 ${found.latest}`);
+    } catch (reason) {
+      setResult(null);
+      setError(String(reason));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const openRelease = async () => {
+    if (!result) return;
+    try {
+      await api.openReleasePage(result.url);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  return (
+    <>
+      <div className="card-head">
+        <h2>版本更新</h2>
+        <span className="pill">GitHub Releases</span>
+      </div>
+      <p className="muted">
+        当前版本 {version ?? "—"}
+        。检查只会读取发布说明，不会在后台下载或替换应用。
+      </p>
+      <div className="button-row">
+        <button
+          className="primary"
+          onClick={() => void check()}
+          disabled={checking}
+        >
+          {checking ? "正在检查…" : "检查更新"}
+        </button>
+        {result?.hasUpdate && (
+          <button className="ghost" onClick={() => void openRelease()}>
+            打开发布页
+          </button>
+        )}
+      </div>
+
+      {result?.hasUpdate && (
+        <>
+          <p className="muted">
+            发现新版本 <strong>{result.latest}</strong>
+          </p>
+          {result.notes.length > 0 && (
+            <ul className="update-notes">
+              {result.notes.map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+
+      {message && <p className="hint">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </>
+  );
 }
 
 function VoiceCloneCard() {

@@ -22,6 +22,7 @@ use huiyi_core::speakers::{self, VoiceInfo};
 use huiyi_core::sync::{self, SyncFailure, SyncSettings, SyncSummary};
 use huiyi_core::templates::{NoteTemplate, TemplateStore};
 use huiyi_core::translate::{AiConfig, Kind, Translator};
+use huiyi_core::updates;
 use huiyi_core::voice_clone::{self, VoiceCloneProviderInfo, VoiceCloneSettings};
 use huiyi_platform::{
     KeychainStore, MicEvent, MicMonitor, Player, SystemAudioEvent, SystemAudioMonitor,
@@ -2255,6 +2256,37 @@ fn pairing_import(
     Ok(applied)
 }
 
+/// 发版仓库：发布时用 `v0.2.0` 这样的 tag 打正式版。
+const UPDATE_REPO: &str = "Harrison-Yuan/huiyi-rust";
+
+/// 查最新正式版；只做提示，不在后台下载或替换。
+#[tauri::command]
+async fn check_updates() -> Result<updates::UpdateCheck, String> {
+    tauri::async_runtime::spawn_blocking(|| updates::check(UPDATE_REPO, huiyi_core::VERSION))
+        .await
+        .map_err(|error| format!("检查更新失败：{error}"))?
+}
+
+/// 用系统浏览器打开发布页。
+#[tauri::command]
+fn open_release_page(url: String) -> Result<(), String> {
+    let url = url.trim();
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return Err("只能打开发布页链接".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut command = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = std::process::Command::new("explorer");
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let mut command = std::process::Command::new("xdg-open");
+    command
+        .arg(url)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("无法打开浏览器：{error}"))
+}
+
 #[tauri::command]
 fn open_data_dir(state: State<'_, AppState>) -> Result<(), String> {
     let path = &state.paths.roaming;
@@ -2559,6 +2591,8 @@ pub fn run() {
             cloud_sync_status,
             pairing_codes,
             pairing_import,
+            check_updates,
+            open_release_page,
             open_data_dir,
             create_demo_session,
         ])

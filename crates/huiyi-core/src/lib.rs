@@ -29,6 +29,7 @@ pub mod templates;
 pub mod todos;
 pub mod translate;
 pub mod tts;
+pub mod updates;
 pub mod vad;
 pub mod voice_clone;
 

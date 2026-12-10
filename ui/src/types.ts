@@ -378,3 +378,11 @@ export interface PairingApplied {
   syncApplied: boolean;
   aiApplied: boolean;
 }
+
+export interface UpdateCheck {
+  current: string;
+  latest: string;
+  hasUpdate: boolean;
+  notes: string[];
+  url: string;
+}

@@ -1,0 +1,75 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  macos:
+    runs-on: macos-14
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: 安装前端依赖
+        run: npm --prefix ui ci
+
+      - name: 构建 .app 与 DMG
+        env:
+          # 没有配置签名证书时退化为 ad-hoc 签名，本机可用但不能分发。
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo tauri build
+
+      - name: 计算校验和
+        working-directory: src-tauri/target/release/bundle
+        run: |
+          shasum -a 256 dmg/*.dmg > "$GITHUB_WORKSPACE/checksums.txt"
+          cat "$GITHUB_WORKSPACE/checksums.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: meetra-macos
+          path: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            checksums.txt
+          if-no-files-found: error
+
+      - name: 发布草稿
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            src-tauri/target/release/bundle/dmg/*.dmg
+            checksums.txt
+          body: |
+            ## 更新
+
+            - 在这里写这一版的更新要点
+
+            ## 下载
+
+            - [macOS DMG](https://github.com/${{ github.repository }}/releases)
+
+            ---
+
+            安装包为 ad-hoc 签名时，首次打开需要在「系统设置 → 隐私与安全性」里放行。
