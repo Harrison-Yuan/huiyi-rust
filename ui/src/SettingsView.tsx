@@ -250,6 +250,8 @@ export function SettingsView(props: Props) {
           />
         </section>
 
+        <SubtitleCard settings={settings} onChange={props.onChange} />
+
         <section className="card">
           <h2>纪要模板</h2>
           <Field label="默认模板">
@@ -1162,6 +1164,120 @@ function formatSyncTime(value: string): string {
   const time = new Date(value);
   if (Number.isNaN(time.getTime())) return value;
   return time.toLocaleString();
+}
+
+function SubtitleCard({
+  settings,
+  onChange,
+}: {
+  settings: AppSettings;
+  onChange: (patch: Partial<AppSettings>) => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .subtitleVisible()
+      .then(setVisible)
+      .catch(() => {});
+  }, []);
+
+  const toggleVisible = async () => {
+    setError(null);
+    try {
+      if (visible) {
+        await api.subtitleHide();
+        setVisible(false);
+      } else {
+        await api.subtitleShow();
+        setVisible(true);
+      }
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  const toggleCaptures = async (hidden: boolean) => {
+    onChange({ hideFromCaptures: hidden });
+    setError(null);
+    setMessage(null);
+    try {
+      await api.setHideFromCaptures(hidden);
+      setMessage(
+        hidden ? "字幕窗不会再出现在屏幕共享里" : "字幕窗会出现在屏幕共享里",
+      );
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>悬浮字幕</h2>
+        <span className="pill">点击穿透 · 不抢焦点</span>
+      </div>
+      <p className="muted">
+        字幕是一个独立的透明小窗，浮在所有 Space
+        与全屏应用上方；点到它不会把键盘焦点从会议软件抢走。
+      </p>
+
+      <Toggle
+        label="会议时显示悬浮字幕"
+        hint="开会时自动弹出字幕窗；也可以在菜单栏图标里手动显示/隐藏。"
+        checked={settings.display === "Subtitles"}
+        onChange={(value) =>
+          onChange({ display: value ? "Subtitles" : "Notes" })
+        }
+      />
+
+      <Field label="字幕字号">
+        <input
+          type="range"
+          min={16}
+          max={56}
+          step={1}
+          value={settings.subtitleFontSize}
+          onChange={(event) =>
+            onChange({ subtitleFontSize: Number(event.target.value) })
+          }
+        />
+        <p className="hint">{Math.round(settings.subtitleFontSize)} px</p>
+      </Field>
+
+      <Field label="背景不透明度">
+        <input
+          type="range"
+          min={0.2}
+          max={1}
+          step={0.05}
+          value={settings.overlayOpacity}
+          onChange={(event) =>
+            onChange({ overlayOpacity: Number(event.target.value) })
+          }
+        />
+        <p className="hint">{Math.round(settings.overlayOpacity * 100)}%</p>
+      </Field>
+
+      <Toggle
+        label="在屏幕共享中隐藏字幕"
+        hint="打开后字幕窗不会被 Zoom / 腾讯会议 / 录屏软件拍到。"
+        checked={settings.hideFromCaptures}
+        onChange={(value) => void toggleCaptures(value)}
+      />
+
+      <div className="button-row">
+        <button className="ghost" onClick={() => void toggleVisible()}>
+          {visible ? "隐藏字幕窗" : "显示字幕窗"}
+        </button>
+      </div>
+
+      {message && <p className="hint">{message}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </section>
+  );
 }
 
 function UpdateCard({ version }: { version: string | null }) {

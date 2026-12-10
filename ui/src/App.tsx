@@ -333,6 +333,14 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [meeting.state]);
 
+  // 按设置自动开关悬浮字幕窗：会议结束或选了「纪要」模式就收起来。
+  useEffect(() => {
+    const wanted =
+      meeting.state !== "idle" && settings?.display === "Subtitles";
+    const action = wanted ? api.subtitleShow() : api.subtitleHide();
+    action.catch(() => {});
+  }, [meeting.state, settings?.display]);
+
   // 播完自动收起「正在播放」状态。
   useEffect(() => {
     if (!playingLineId) return;

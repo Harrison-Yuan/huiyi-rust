@@ -1463,6 +1463,61 @@ select:focus {
   word-break: break-all;
 }
 
+/* 悬浮字幕窗：背景透明，点击穿透由原生窗口负责。 */
+body.subtitle-window,
+body.subtitle-window #root {
+  background: transparent;
+}
+
+.subtitle-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 14px 24px 28px;
+  pointer-events: none;
+  background: transparent;
+}
+
+.subtitle-card {
+  max-width: min(100%, 1000px);
+  border-radius: 18px;
+  padding: 14px 22px;
+  background: rgba(20, 23, 36, 0.72);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  color: #fff;
+  text-align: center;
+  line-height: 1.45;
+  text-wrap: balance;
+}
+
+.subtitle-source {
+  margin: 0;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+}
+
+.subtitle-source.draft {
+  opacity: 0.82;
+}
+
+.subtitle-translation {
+  margin: 6px 0 0;
+  font-size: 0.78em;
+  color: #d7dcff;
+}
+
+.subtitle-hint {
+  border-radius: 999px;
+  padding: 8px 18px;
+  background: rgba(20, 23, 36, 0.55);
+  color: #fff;
+  font-size: 13px;
+}
+
 
 
 

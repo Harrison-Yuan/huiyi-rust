@@ -17,6 +17,7 @@ import type {
   Session,
   SessionGroup,
   SessionSummary,
+  SubtitleStyle,
   TodoEntry,
   VirtualMicInfo,
   VoiceCloneKeyStatus,
@@ -154,4 +155,10 @@ export const api = {
     invoke<PairingApplied>("pairing_import", { code, pin }),
   checkUpdates: () => invoke<UpdateCheck>("check_updates"),
   openReleasePage: (url: string) => invoke<void>("open_release_page", { url }),
+  subtitleShow: () => invoke<void>("subtitle_show"),
+  subtitleHide: () => invoke<void>("subtitle_hide"),
+  subtitleVisible: () => invoke<boolean>("subtitle_visible"),
+  subtitleStyle: () => invoke<SubtitleStyle>("subtitle_style"),
+  setHideFromCaptures: (enabled: boolean) =>
+    invoke<void>("set_hide_from_captures", { enabled }),
 };

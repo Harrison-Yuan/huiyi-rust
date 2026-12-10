@@ -1,5 +1,6 @@
 //! 平台服务：macOS Keychain、麦克风与系统声音采集；两路都输出 16 kHz 单声道帧。
 
+pub mod floating;
 pub mod keychain;
 #[cfg(target_os = "macos")]
 pub mod hotkey;
@@ -8,6 +9,7 @@ pub mod player;
 pub mod routing;
 pub mod system_audio;
 
+pub use floating::{FloatingOptions, configure as configure_floating};
 pub use keychain::KeychainStore;
 pub use mic::{MicEvent, MicMonitor};
 pub use player::Player;

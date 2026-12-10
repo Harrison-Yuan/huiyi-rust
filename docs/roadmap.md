@@ -500,25 +500,25 @@ UI 参考（只参考交互与信息结构）：
 ## M9 macOS 窗口与系统集成（P0/P1）
 
 - [ ] 实时面板与悬浮字幕
-  - [ ] 无边框、透明、置顶
-  - [ ] 所有 Space 可见
-  - [ ] 全屏应用上方可见
-  - [ ] 点击不抢焦点（NSPanel 子类 + 非激活 style mask）
-  - [ ] `hidesOnDeactivate = false`
+  - [x] 无边框、透明、置顶（`subtitle` 窗口：`decorations: false`、`transparent: true`、`alwaysOnTop`；`floating::configure` 再设 `NSStatusWindowLevel`）
+  - [x] 所有 Space 可见（`NSWindowCollectionBehavior::CanJoinAllSpaces | Stationary | IgnoresCycle`）
+  - [x] 全屏应用上方可见（`FullScreenAuxiliary`；未在真实全屏会议里肉眼确认）
+  - [x] 点击不抢焦点（用点击穿透 `ignoresMouseEvents = true` 代替 NSPanel 非激活 mask：字幕窗纯展示，点击直接落到会议软件）
+  - [x] `hidesOnDeactivate = false`
 - [ ] 防截屏
-  - [ ] `NSWindow.sharingType = .none`
+  - [x] `NSWindow.sharingType = .none`（跟设置项 `hideFromCaptures` 走，改设置立即生效）
   - [ ] 在 Zoom / Meet / QuickTime 实测
-  - [ ] 设置项“在屏幕共享中显示”
+  - [x] 设置项“在屏幕共享中显示”（设置页「悬浮字幕」卡片：屏幕共享中隐藏字幕）
 - [ ] 全局热键
-  - [ ] 右 Option 键
+  - [x] 右 Option 键
   - [ ] Input Monitoring 权限
   - [ ] Carbon 组合键兜底
 - [ ] 系统集成
-  - [ ] 单实例
+  - [x] 单实例（`tauri-plugin-single-instance`：第二次启动只唤起主窗口）
   - [ ] 登录启动（SMAppService）
   - [ ] 会议应用检测（NSWorkspace + CoreAudio）
   - [ ] 截图插图（screencapture / SCK）
-  - [ ] 菜单栏菜单
+  - [ ] 菜单栏菜单（已有：打开会译 / 显示隐藏字幕 / 退出；还需要开始停止会议等）
   - [ ] 通知
 
 验收：
@@ -526,6 +526,15 @@ UI 参考（只参考交互与信息结构）：
 - 面板出现时，会议软件仍能继续接收键盘输入。
 - 屏幕共享里看不到字幕窗口。
 - 第二次启动会唤起已运行实例，而不是开第二个。
+
+验证记录（2026-12-10）：
+
+- 悬浮字幕窗 `subtitle`（`index.html?window=subtitle`）：无边框 + 透明 + 置顶 + 不进任务栏，默认隐藏。`huiyi-platform::floating` 在主线程用 `objc2-app-kit` 改 `NSWindow`：`NSStatusWindowLevel`、`CanJoinAllSpaces | FullScreenAuxiliary | Stationary | IgnoresCycle`、`setHidesOnDeactivate(false)`、`setIgnoresMouseEvents(true)`（点击穿透，代替 NSPanel 非激活 mask）、`setSharingType`。
+- 字幕内容来自会议事件：`emit_meeting_events` 在 `Partial` / `Line` 时额外广播 `subtitle`（原文、译文、是否为草稿）；`meeting-state` 变 idle 时字幕窗自己清空。字号与背景不透明度来自设置，保存设置后广播 `subtitle-style` 即时生效。
+- 设置页新增「悬浮字幕」卡片：会议时显示（`display: Subtitles`）、字号 16–56、背景不透明度、屏幕共享中隐藏（`set_hide_from_captures` 命令，写回设置并立即改 `sharingType`）、手动显示/隐藏字幕窗。
+- 单实例：接入 `tauri-plugin-single-instance`，第二次 `open Meetra.app` 后进程数仍为 1。
+- 菜单栏菜单加「显示/隐藏字幕」。
+- `cargo check -p huiyi-rust`、`npm --prefix ui run build`、`cargo tauri build --debug --bundles app` 均通过；启动 `.app` 后进程稳定运行，退出正常。未在 Zoom / 腾讯会议 / 录屏软件里肉眼确认防截屏与全屏置顶。
 
 参考：`Native.cs`、`App.xaml.cs`、`SubtitleWindow.xaml.cs`、`NotesWindow.xaml.cs`、`ScreenSnipWindow.cs`、`MicUsers.cs`。
 

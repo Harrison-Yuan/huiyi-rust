@@ -386,3 +386,15 @@ export interface UpdateCheck {
   notes: string[];
   url: string;
 }
+
+export interface SubtitlePayload {
+  source: string;
+  text: string;
+  translation: string | null;
+  draft: boolean;
+}
+
+export interface SubtitleStyle {
+  fontSize: number;
+  opacity: number;
+}

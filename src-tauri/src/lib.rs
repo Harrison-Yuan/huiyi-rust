@@ -24,6 +24,7 @@ use huiyi_core::templates::{NoteTemplate, TemplateStore};
 use huiyi_core::translate::{AiConfig, Kind, Translator};
 use huiyi_core::updates;
 use huiyi_core::voice_clone::{self, VoiceCloneProviderInfo, VoiceCloneSettings};
+use huiyi_platform::floating::{self, FloatingOptions};
 use huiyi_platform::{
     KeychainStore, MicEvent, MicMonitor, Player, SystemAudioEvent, SystemAudioMonitor,
     PLATFORM_NAME,
@@ -227,6 +228,25 @@ fn consume_frame(
     }
 }
 
+/// 悬浮字幕窗要显示的内容：原文 +（可选）译文。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubtitlePayload {
+    source: String,
+    text: String,
+    translation: Option<String>,
+    /// 正在说的这一句，还没有定稿。
+    draft: bool,
+}
+
+/// 字幕字号与背景透明度，保存设置后推给字幕窗。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubtitleStyle {
+    font_size: f64,
+    opacity: f64,
+}
+
 fn emit_meeting_events(app: &AppHandle, events: Vec<MeetingEvent>) {
     for event in events {
         match event {
@@ -237,6 +257,12 @@ fn emit_meeting_events(app: &AppHandle, events: Vec<MeetingEvent>) {
                 start,
                 dst,
             } => {
+                let _ = app.emit("subtitle", SubtitlePayload {
+                    source: source.id().into(),
+                    text: text.clone(),
+                    translation: dst.clone(),
+                    draft: true,
+                });
                 let _ = app.emit(
                     "partial",
                     PartialPayload {
@@ -249,6 +275,12 @@ fn emit_meeting_events(app: &AppHandle, events: Vec<MeetingEvent>) {
                 );
             }
             MeetingEvent::Line(line) => {
+                let _ = app.emit("subtitle", SubtitlePayload {
+                    source: line.speaker.clone(),
+                    text: line.src.clone(),
+                    translation: line.dst.clone(),
+                    draft: false,
+                });
                 let _ = app.emit("live-line", line);
             }
             MeetingEvent::State(state) => {
@@ -268,6 +300,104 @@ fn emit_segment(app: &AppHandle, segment: SpeechSegment) {
             seconds: segment.seconds(),
         },
     );
+}
+
+/// 字幕窗的悬浮属性只能在主线程改；把闭包丢回主线程并等结果。
+fn with_subtitle_window<F>(app: &AppHandle, action: F) -> Result<(), String>
+where
+    F: FnOnce(*mut std::ffi::c_void) -> Result<(), String> + Send + 'static,
+{
+    let window = app.get_webview_window("subtitle").ok_or("字幕窗口未创建")?;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    app.run_on_main_thread(move || {
+        let outcome = match subtitle_handle(&window) {
+            Ok(handle) => action(handle),
+            Err(error) => Err(error),
+        };
+        let _ = sender.send(outcome);
+    })
+    .map_err(|error| error.to_string())?;
+    receiver
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .map_err(|_| "窗口设置超时".to_string())?
+}
+
+#[cfg(target_os = "macos")]
+fn subtitle_handle(window: &tauri::WebviewWindow) -> Result<*mut std::ffi::c_void, String> {
+    window.ns_window().map_err(|error| error.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn subtitle_handle(_window: &tauri::WebviewWindow) -> Result<*mut std::ffi::c_void, String> {
+    Ok(std::ptr::null_mut())
+}
+
+fn configure_subtitle_window(app: &AppHandle, hide_from_captures: bool) -> Result<(), String> {
+    with_subtitle_window(app, move |handle| {
+        floating::configure(
+            handle,
+            FloatingOptions {
+                hide_from_captures,
+                click_through: true,
+            },
+        )
+    })
+}
+
+fn set_subtitle_capture_visibility(app: &AppHandle, hidden: bool) -> Result<(), String> {
+    with_subtitle_window(app, move |handle| {
+        floating::set_hidden_from_captures(handle, hidden)
+    })
+}
+
+#[tauri::command]
+fn subtitle_show(app: AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("subtitle").ok_or("字幕窗口未创建")?;
+    window.show().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn subtitle_hide(app: AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("subtitle").ok_or("字幕窗口未创建")?;
+    window.hide().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn subtitle_visible(app: AppHandle) -> Result<bool, String> {
+    let window = app.get_webview_window("subtitle").ok_or("字幕窗口未创建")?;
+    window.is_visible().map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn subtitle_style(state: State<'_, AppState>) -> Result<SubtitleStyle, String> {
+    let settings = state
+        .settings
+        .lock()
+        .map_err(|_| "设置被占用".to_string())?;
+    Ok(SubtitleStyle {
+        font_size: settings.subtitle_font_size,
+        opacity: settings.overlay_opacity,
+    })
+}
+
+/// 切换字幕窗在屏幕共享/录屏里是否可见，同时写回设置。
+#[tauri::command]
+fn set_hide_from_captures(
+    app: AppHandle,
+    enabled: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    {
+        let mut settings = state
+            .settings
+            .lock()
+            .map_err(|_| "设置被占用".to_string())?;
+        settings.hide_from_captures = enabled;
+        settings
+            .save(&state.paths.settings_file())
+            .map_err(|error| error.to_string())?;
+    }
+    set_subtitle_capture_visibility(&app, enabled)
 }
 
 #[tauri::command]
@@ -293,13 +423,28 @@ fn load_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
 }
 
 #[tauri::command]
-fn save_settings(settings: AppSettings, state: State<'_, AppState>) -> Result<(), String> {
+fn save_settings(
+    app: AppHandle,
+    settings: AppSettings,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
     let file = state.paths.settings_file();
     settings.save(&file).map_err(|error| error.to_string())?;
+    let _ = app.emit(
+        "subtitle-style",
+        SubtitleStyle {
+            font_size: settings.subtitle_font_size,
+            opacity: settings.overlay_opacity,
+        },
+    );
+    let hide_from_captures = settings.hide_from_captures;
     *state
         .settings
         .lock()
         .map_err(|_| "设置被占用".to_string())? = settings;
+    if let Err(error) = set_subtitle_capture_visibility(&app, hide_from_captures) {
+        eprintln!("subtitle captures: {error}");
+    }
     Ok(())
 }
 
@@ -2412,16 +2557,26 @@ fn tray_icon() -> tauri::image::Image<'static> {
     tauri::image::Image::new_owned(rgba, size, size)
 }
 
+fn toggle_subtitle(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("subtitle") else {
+        return;
+    };
+    let visible = window.is_visible().unwrap_or(false);
+    let _ = if visible { window.hide() } else { window.show() };
+}
+
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开会译", true, None::<&str>)?;
+    let subtitles = MenuItem::with_id(app, "subtitles", "显示/隐藏字幕", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &subtitles, &quit])?;
     TrayIconBuilder::new()
         .icon(tray_icon())
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
+            "subtitles" => toggle_subtitle(app),
             "quit" => {
                 // 退出前把同传切走的默认输入还原。
                 if let Some(state) = app.try_state::<AppState>() {
@@ -2480,9 +2635,27 @@ pub fn run() {
         return;
     }
     tauri::Builder::default()
+        // 第二次启动（双击托盘里的应用、命令行再跑一次）只唤起已运行的实例。
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app);
+        }))
         .setup(|app| {
             app.manage(AppState::new());
             setup_tray(app)?;
+            // 字幕窗默认隐藏，但先把悬浮属性设好，之后 show 就是最终形态。
+            let hide_from_captures = app
+                .try_state::<AppState>()
+                .and_then(|state| {
+                    state
+                        .settings
+                        .lock()
+                        .ok()
+                        .map(|settings| settings.hide_from_captures)
+                })
+                .unwrap_or(true);
+            if let Err(error) = configure_subtitle_window(app.handle(), hide_from_captures) {
+                eprintln!("subtitle: {error}");
+            }
             // 全局右 Option：在任意前台应用里按住说话，前端用 ptt_start/ptt_release 响应。
             #[cfg(target_os = "macos")]
             {
@@ -2593,6 +2766,11 @@ pub fn run() {
             pairing_import,
             check_updates,
             open_release_page,
+            subtitle_show,
+            subtitle_hide,
+            subtitle_visible,
+            subtitle_style,
+            set_hide_from_captures,
             open_data_dir,
             create_demo_session,
         ])

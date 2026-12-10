@@ -23,6 +23,22 @@
         "visible": true,
         "titleBarStyle": "Overlay",
         "hiddenTitle": true
+      },
+      {
+        "label": "subtitle",
+        "title": "会译字幕",
+        "url": "index.html?window=subtitle",
+        "width": 1000,
+        "height": 240,
+        "center": true,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focus": false,
+        "visible": false
       }
     ],
     "security": {
