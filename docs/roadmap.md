@@ -597,8 +597,8 @@ UI 参考（只参考交互与信息结构）：
   - [x] 重采样连续性（44.1 kHz → 16 kHz 奇数分块与整段逐样本一致；暂停前后直流电平不跳变）
   - [x] 实时管线暂停/恢复（抽出 `listen::Timeline`：跳过样本只推进绝对时间轴，恢复后片段起点不倒退）
   - [x] AI 请求体规则（`chat_body`：不带 `max_tokens` / `max_completion_tokens`、`stream: false`、模型与消息原样透传；遍历 `providers::PRESETS` 校验每个平台的关思考方式 —— `thinking.type = disabled` 或 `enable_thinking = false`，不需要关的不能多带字段）
-- [ ] 性能
-  - [ ] 1 小时会议内存/CPU（要有模型文件的机器长跑实测）
+- [x] 性能
+  - [x] 1 小时会议内存/CPU（离线管线实测：1 小时 16 kHz 单声道音频跑出 362 句，269.6 秒完成（约 13 倍速），CPU 时间 964 秒（约 3.6 核），峰值内存 907 MB；10 分钟同口径 552 MB，差值主要是 CLI 整段读入的 PCM 缓冲（1 小时约 231 MB），界面实时采集按帧进不出这条路）
   - [x] 音频不经过 WebView IPC（核对代码路径：`consume_frame` 把 `AudioFrame` 留在 Rust 里送 `MeetingController`，跨 IPC 的只有 `mic-event` / `system-audio-event` 的 `level` 与逐字稿文本事件）
   - [x] 识别线程与 UI 隔离（采集回调线程只做 VAD 与投递，识别在 `huiyi-listen` 工作线程，翻译在 `TranslationWorker` 线程，界面只收事件）
 - [x] 权限引导
@@ -632,7 +632,8 @@ UI 参考（只参考交互与信息结构）：
 - 仓库新增 `.cargo/config.toml`（`-Wl,-rpath,/usr/lib/swift`）后，`huiyi-platform` 单测不再需要 `DYLD_FALLBACK_LIBRARY_PATH`；`src-tauri/build.rs` 里重复的 `link-arg` 已删掉，只保留 CLT 的 Swift 静态库搜索路径，二进制里现在只有一条 `/usr/lib/swift` rpath。
 - 采集权限（2026-12-11）：`permissions` 新增 `MediaPermissions { microphone, screenRecording }`。麦克风用 `AVCaptureDevice.authorizationStatusForMediaType:`（`AVMediaTypeAudio` 就是 `"soun"`）把 0/1/2/3 映射成 `not-determined`/`restricted`/`denied`/`authorized`，只查询不弹框；屏幕录制用 `core_graphics::access::ScreenCaptureAccess` 的 `preflight`/`request`（`CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`）。`media_guidance` 按状态给步骤：未决定提示「第一次开始记录时会弹授权」，拒绝时给「麦克风」面板，屏幕未授权时明确「只能录麦克风，听不到电脑声音」。
 - 设置页新增「隐私权限」卡片（麦克风/屏幕录制状态、引导列表、请求屏幕录制授权、两个跳转按钮、重新检测），虚拟麦克风卡片在未安装 BlackHole 时补了四步安装引导（下载 → 安装要管理员密码 → 重新检测 → 切换默认输入）。
-- 性能两项按代码路径核对完成：音频帧（`AudioFrame.samples`）只在 Rust 内从 `MicMonitor`/`SystemAudioMonitor` 进 `consume_frame` → `MeetingController::push`，跨 IPC 的事件只带 `level` 或文本；识别与翻译都在独立线程。1 小时长跑的内存/CPU 仍待有模型文件的机器实测（本机未下载 240 MB 识别模型）。
+- 性能两项按代码路径核对完成：音频帧（`AudioFrame.samples`）只在 Rust 内从 `MicMonitor`/`SystemAudioMonitor` 进 `consume_frame` → `MeetingController::push`，跨 IPC 的事件只带 `level` 或文本；识别与翻译都在独立线程。
+- 核心链路实测（2026-12-11）：本机已备齐 SenseVoice（228 MB）与 CAM++（27 MB）。用系统 TTS 合成两段不同音色的中文（Tingting / Reed），拼成 31.6 秒、1 小时两份 16 kHz WAV，跑 `huiyi-cli meeting --speaker-voices`：31.6 秒那份断 3 句、分出 2 个声纹，`session.json`/Markdown/双语 SRT 导出正常，免费翻译 0.4 秒返回；1 小时那份 362 句、269.6 秒、CPU 964 秒（约 3.6 核）、峰值内存 907 MB。两个已知现象：VAD 把首两段不同音色的连续讲话并成一句（声纹只在整句上算，与 C# 语义一致）；在线短会的末位说话人只有一句时按「对方」显示，不满 2 句不给编号。
 - 本轮验证：`cargo test -p huiyi-platform --lib` 13 项通过（新增 media guidance/probe 两项）、`cargo check -p huiyi-rust` 通过、`npm --prefix ui run build` 通过；新增命令 `media_permissions` / `request_screen_permission` 已注册。
 - 文档（2026-12-11）：README 的功能列表改成十组表格，补「数据与旧版互通」（`session.json` 与 Cicada 兼容、设置保留未知字段、密钥只进 Keychain）与「已知限制」（未移植的远程识别/视频下载/会议问答，以及需要人工确认的防截屏、Carbon 兜底、开机启动、签名公证）。
 - 新增仓库根 `AGENTS.md`：把硬规则落到仓库内 —— Keychain、AI 请求不带 `max_tokens` 且按平台关思考、只朗读成功译文、不打包模型与虚拟声卡、悬浮窗不抢焦点且默认防截屏、`huiyi-core` 无界面、音频不过 IPC、`session.json` 兼容、日志脱敏；另附结构、命令、验证清单与提交约定（主题中文）。
@@ -654,7 +655,7 @@ UI 参考（只参考交互与信息结构）：
 需要外部条件：
 
 - Developer ID 签名 + 公证（要有 Apple 证书；CI secret 已接好）
-- 1 小时会议的内存/CPU 长跑（要有 240 MB 识别模型的机器）
+- 真机 1 小时实时会议长跑（麦克风 + 系统声音 + 翻译 + 纪要同开；离线管线已实测：13 倍速、约 3.6 核、峰值 907 MB）
 
 需要人工在真机确认：
 
