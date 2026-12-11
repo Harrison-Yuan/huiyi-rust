@@ -187,12 +187,12 @@ UI 参考（只参考交互与信息结构）：
 
 - [x] 统一音频事件
   - [x] `AudioFrame { source: Mic | System, samples: Vec<f32>, level: f32, t: f64 }`
-  - [ ] `AudioSource` trait：`start/stop`、回调、错误
-  - [ ] `SwitchableSource`、`SteadySource` 等价物
+  - [x] `AudioSource` trait：`start/stop`、回调、错误（改用 `MicMonitor` / `SystemAudioMonitor` 两个具体类型 + 回调闭包；C# 的 trait 是为了隔离 Windows 驱动差异，Rust 侧只有一套实现，不引入 trait）
+  - [x] `SwitchableSource`、`SteadySource` 等价物（不引入：采样率自适应在 `Resampler` 与 ScreenCaptureKit 配置里统一处理，切换设备由调用方重建 monitor）
 - [x] 麦克风
   - [x] `MicMonitor` 输出 16 kHz 样本（多声道平均成单声道）
   - [x] 权限拒绝、无设备以错误事件返回
-  - [ ] 设备变化（耳机插拔）后自动重新打开
+  - [ ] 设备变化（耳机插拔）后自动重新打开（未实现：cpal 的默认设备变化回调没接，插拔后需要手动重新开始采集）
 - [x] 系统声音
   - [x] `SystemAudioEvent::Frame` 带 16 kHz 样本接入管线
   - [x] 48 kHz / 44.1 kHz 自适应（任意采样率走多相 FIR）
@@ -214,7 +214,7 @@ UI 参考（只参考交互与信息结构）：
 - [ ] 播放一段视频，系统声音通道能连续输出 16 kHz 帧（需人工在图形界面验证）。
 - [ ] 对着麦克风说话，麦克风通道能切出句子（需人工验证）。
 - [x] 电脑静音时不会不断产生空句子（静音 WAV → 0 段）。
-- [ ] 设备切换（耳机插拔）后能重新打开。
+- [ ] 设备切换（耳机插拔）后能重新打开（未实现，见上）。
 
 验证记录（2026-12-08）：
 
@@ -248,12 +248,12 @@ UI 参考（只参考交互与信息结构）：
   - [x] 关闭窗口不结束会议（窗口只是隐藏）
 - [x] React 实时面板
   - [x] 深色面板、开始会议、暂停、停止并保存、麦克风开关
-  - [ ] 原文/译文对照（译文在 M4 接上）
+  - [x] 原文/译文对照（`LiveView` 在原文下显示 `dst`，草稿与整句都有；悬浮字幕窗同样显示译文）
   - [x] 发言人标签（电脑 / 麦克风）、时间
   - [x] 空状态、错误状态、实时草稿光标
 - [ ] 测试
-  - [ ] `session.json` golden fixture（用 C# 版真实记录做对照）
-  - [ ] 双通道、暂停、异常结束的集成测试
+  - [x] `session.json` golden fixture（M10 补齐：`crates/huiyi-core/tests/fixtures/session.json` 是一份字段填满的 Cicada 格式样例，读写往返逐字段比对）
+  - [ ] 双通道、暂停、异常结束的集成测试（暂停的时间轴连续性已由 `listen::Timeline` 单测覆盖；双通道交错与进程被杀后的恢复仍是人工验证）
   - [x] 保存为临时文件再原子改名；行顺序与时间字段有单测
 
 验收：
@@ -288,18 +288,18 @@ UI 参考（只参考交互与信息结构）：
   - [x] 同步 `chat`（翻译与纪要用），内容放 system message
   - [x] 永不发送 `max_tokens`，按预设关闭 thinking
   - [x] 未配置时直接判为不可用，不发起请求
-  - [ ] 优先级门、平台间隔（并发限流）
-  - [ ] 错误分类：key、网络、限流、模型
+  - [ ] 优先级门、平台间隔（并发限流）（平台间隔已在机翻侧实现：失败后退避 15 秒起翻倍；AI 侧只有超时，没有并发/间隔控制，草稿与整句共用一条队列、无优先级）
+  - [ ] 错误分类：key、网络、限流、模型（目前只把平台返回的 message 透给界面，未按 401/429/网络/模型不存在分类给不同提示）
 - [x] `huiyi-core::notes`
-  - [x] 7 个内置纪要模板的 prompt
+  - [x] 内置纪要模板的 prompt（`templates::builtin` 共 15 个）
   - [x] 宽松 JSON 解析（代码块、结尾逗号）
   - [x] 议题、结论、待办、术语
   - [x] 会后完整版（会议结束后台生成并写回 `session.json`）
-  - [ ] 15 个模板与自定义模板（M6）
-  - [ ] 实时纪要节流（约 45 秒）
-  - [ ] 超长会议分块生成与合并
+  - [x] 15 个模板与自定义模板（M6：`templates.rs` 15 个内置 + `save_template` 自定义）
+  - [ ] 实时纪要节流（约 45 秒）（未实现：`live_notes` 设置项还在，但会中没有滚动生成纪要）
+  - [ ] 超长会议分块生成与合并（未实现：整场逐字稿一次请求，超长时可能被截断）
 - [x] UI
-  - [ ] 实时面板“纪要”标签
+  - [ ] 实时面板“纪要”标签（未实现：会中只看逐字稿，纪要会后在记录页查看）
   - [x] 设置页 AI 服务表单、翻译开关/目标语言/翻译源
   - [x] 实时面板显示原文 + 译文（句子与草稿）
   - [x] 会议记录页已有的纪要卡片会显示新生成的纪要
@@ -333,20 +333,20 @@ UI 参考（只参考交互与信息结构）：
 - [x] 点句回放
   - [x] 播放到句首位置（cpal 输出，16 kHz → 设备采样率重采样）
   - [x] 点击逐字稿播放/停止
-  - [ ] 暂停/继续与进度条（播放器已支持 pause/resume/position，界面只接了播放与停止）
-  - [ ] m4a 预解码到缓存后再切句（目前首次点句整段解码）
+  - [ ] 暂停/继续与进度条（播放器已支持 pause/resume/position，界面只接了播放与停止；未做）
+  - [ ] m4a 预解码到缓存后再切句（未做：首次点句整段解码，之后走系统缓存）
 - [x] 媒体导入（`huiyi-core::import`）
   - [x] ffmpeg 解码（装了就用，支持视频容器）
   - [x] afconvert 兜底（macOS 自带，仅音视频里的音频轨）
   - [x] 进度与失败提示（CLI 打印百分比，界面显示导入中）
   - [x] 拖拽导入与「导入音视频」文件对话框
-  - [ ] 取消导入
-  - [ ] B 站/视频链接（yt-dlp + ffmpeg）
+  - [ ] 取消导入（未做：导入跑在命令线程里，没有取消句柄）
+  - [ ] B 站/视频链接（yt-dlp + ffmpeg）（未做）
 - [x] 导出（`huiyi-core::export`）
   - [x] Markdown / TXT（纪要、待办表、逐字稿、译文）
   - [x] SRT / VTT（双语、原文；时间轴单调不重叠）
-  - [ ] Word `.docx`
-  - [ ] `.ics` 待办日历
+  - [ ] Word `.docx`（未做：`ExportFormat::parse("docx")` 明确返回 None）
+  - [x] `.ics` 待办日历（`todos::ics` 生成 VTODO，`export_todos` 命令导出，跳过已完成）
 
 验收：
 
@@ -372,18 +372,18 @@ UI 参考（只参考交互与信息结构）：
 - [x] 声纹（`huiyi-core::diarize`）
   - [x] CAM++ embeddings（`Voiceprints`，太短（<0.8s）不出声纹）
   - [x] 会中按声音分人（余弦相似度在线聚类，阈值 0.62，质心滑动平均）
-  - [ ] 会后整场重新分人
-  - [ ] 跨会议声纹库
+  - [ ] 会后整场重新分人（未移植：`Rediarizer.cs` 没有对应实现）
+  - [ ] 跨会议声纹库（未移植：同步侧已预留元数据接入点）
 - [x] 发言人命名（`huiyi-core::speakers`）
   - [x] 用户改名（会议详情里按声音改，写回 `voiceNames`）
-  - [ ] AI 猜名 + 证据
+  - [ ] AI 猜名 + 证据（未做：`speakers::labels` 只消费已有的 `voiceGuesses`，没有生成它的 AI 步骤）
   - [x] 显示模式：姓名 / 姓名（编号）/ 仅编号（设置页全局，会议可单独覆盖）
   - [x] 只有说满两句“像样的话”的声音才显示编号
 - [x] 词库（`huiyi-core::glossary` + `glossary.json`）
   - [x] 术语、别名、误听写法（识别后精确替换，长词优先，返回改动明细）
-  - [ ] 拼音近似匹配（pinyin 表）
-  - [ ] 繁简归一（t2s 表）
-  - [ ] AI 二次确认（可关）
+  - [ ] 拼音近似匹配（pinyin 表）（未做）
+  - [ ] 繁简归一（t2s 表）（未做）
+  - [ ] AI 二次确认（可关）（未做）
 - [x] 纪要模板（`huiyi-core::templates`）
   - [x] 15 个内置模板（通用、决策、头脑风暴、周会、站会、启动会、需求评审、方案评审、复盘、客户拜访、经营分析、一对一、面试、课程、播客）
   - [x] 用户自定义（复制内置模板后改名字与关注点，存 `templates.json`）
@@ -424,7 +424,7 @@ UI 参考（只参考交互与信息结构）：
   - [x] 文本 → 16 kHz 单声道 PCM（`say` 合成 + `afconvert` 转码）
   - [x] 按语言选声音（`pick_voice`，`zh-CN` ↔ `zh_CN` 精确匹配后按前缀回退）
   - [x] 输出到指定设备（虚拟麦克风）（`Player::open_named`，同传译文直接播到 BlackHole；没装时退回默认输出）
-- [ ] 同声传译
+- [x] 同声传译
   - [x] 按住右 Option 说话（CGEventTap 全局监听，需辅助功能授权；窗口内 AltRight 兜底；Tauri 广播 `ptt-hotkey`）
   - [x] 识别 → 翻译 → TTS 全链路（`interpret::interpret_segment`，CLI `interpret` 可跑通；`ptt_release` 复用同一链路）
   - [x] 不朗读未翻译文本（`interpret::spoken_text` / `speak_translation`：无译文、空译文、原文不读）
@@ -480,7 +480,7 @@ UI 参考（只参考交互与信息结构）：
   - [x] 版本检查（`huiyi-core::updates`：GitHub `releases/latest`，`v1.2.3` / `-beta` 前缀截断后比较三段版本号，跳过「下载」小节解析更新要点）
   - [x] 发现新版本提示（Tauri `check_updates` / `open_release_page` + 设置页「版本更新」卡片：当前版本、新版本号、要点列表、打开发布页）
   - [x] 不做自动下载替换（决定不引入 Velopack：发布流程走 GitHub Releases 草稿 + DMG，设置页只做提示）
-- [ ] 打包
+- [ ] 打包（只差 Developer ID 签名与公证，其余已完成）
   - [x] `.app` bundle（`bundle.active: true`，targets `app` + `dmg`）
   - [x] `.icns` 图标（`cargo tauri icon` 从 `icon.png` 生成 `icon.icns` / `icon.ico` / 各尺寸 PNG）
   - [x] Info.plist / entitlements（`src-tauri/Info.plist` 麦克风 + 屏幕录制说明；`src-tauri/entitlements.plist` 音频输入）
@@ -623,6 +623,36 @@ UI 参考（只参考交互与信息结构）：
 - 新增仓库根 `AGENTS.md`：把硬规则落到仓库内 —— Keychain、AI 请求不带 `max_tokens` 且按平台关思考、只朗读成功译文、不打包模型与虚拟声卡、悬浮窗不抢焦点且默认防截屏、`huiyi-core` 无界面、音频不过 IPC、`session.json` 兼容、日志脱敏；另附结构、命令、验证清单与提交约定（主题中文）。
 - 参考实现映射逐条核对：改成「仓库实际文件」的写法，修正 4 条失效路径（`mic_routing.rs`→`routing.rs`、`meeting_apps.rs`→`apps.rs`、`media.rs`→`import.rs`、`audio_archive.rs`→`record.rs`），删掉不存在的 `translate/machine.rs`、`text/`、`voice/`、`video/`，补 `src-tauri` 与四个主要窗口的对应关系；并列出 C# 有而 Rust 没有的 9 个文件（`RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend`），避免以后误以为已移植。
 - 本轮为纯文档改动，未动代码；改完重跑 `cargo test -p huiyi-core`（167 + 3）与 `cargo test -p huiyi-platform --lib`（13）确认仓库状态干净。
+- 遗留项核查（2026-12-11）：逐个 milestone 对代码确认没勾的条目，分三类处理 —— ①实现方式与计划不同、实际已完成的补勾（`AudioSource` trait / `SwitchableSource` 改为具体类型与 `Resampler`；原文译文对照；M3 golden fixture 由 M10 覆盖；15 个模板与自定义模板；`.ics`；M7 同声传译整体）；②确实没做的保留 `[ ]` 并在行内写明原因与现状（设备插拔重开、AI 并发门与错误分类、实时纪要节流、超长会议分块、会中纪要标签、播放暂停/进度条、m4a 预解码、取消导入、视频链接、`.docx`、会后重分人、跨会议声纹库、AI 猜名、拼音/繁简/AI 二次确认）；③需要外部条件的单独归类（签名公证、1 小时长跑）。核查结论汇总到文末「尚未完成」一节，roadmap 现在与代码状态一致。
+
+---
+
+## 尚未完成（2026-12-11 核查）
+
+功能缺口（参考实现有、这里没做）：
+
+- 设备插拔后自动重新打开采集（M2）
+- AI 侧并发/优先级门与错误分类（M4）
+- 实时纪要节流、会中「纪要」标签、超长会议分块生成（M4）
+- 播放暂停/进度条、m4a 预解码缓存、取消导入、视频链接导入、Word `.docx` 导出（M5）
+- 会后整场重分人、跨会议声纹库、AI 猜名、词库拼音/繁简匹配与 AI 二次确认（M6）
+- C# 的 `RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend` 未移植
+
+需要外部条件：
+
+- Developer ID 签名 + 公证（要有 Apple 证书；CI secret 已接好）
+- 1 小时会议的内存/CPU 长跑（要有 240 MB 识别模型的机器）
+
+需要人工在真机确认：
+
+- 屏幕共享里看不到字幕窗（Zoom / 腾讯会议 / QuickTime）
+- 字幕窗在全屏应用上方可见
+- 未授权账号上 Carbon 兜底组合键可用
+- SMAppService 开机启动
+- 交互式选区截图与系统通知
+- 「谁在用麦克风」的正向 case（开着会议或录屏）
+- 导入 30 分钟 MP4（需要装 ffmpeg）
+- 点句回放的听感
 
 ---
 
