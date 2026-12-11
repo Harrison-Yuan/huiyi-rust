@@ -3084,7 +3084,7 @@ fn pairing_import(
 }
 
 /// 发版仓库：发布时用 `v0.2.0` 这样的 tag 打正式版。
-const UPDATE_REPO: &str = "Harrison-Yuan/huiyi-rust";
+const UPDATE_REPO: &str = "Harrison-Yuan/meetra";
 
 /// 查最新正式版；只做提示，不在后台下载或替换。
 #[tauri::command]

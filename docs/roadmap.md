@@ -691,6 +691,16 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
+## 仓库改名 huiyi-rust → meetra（2026-12-11）
+
+- GitHub 仓库迁移到 `Harrison-Yuan/meetra`；本地 `git remote set-url origin` 已切到新地址。
+- 应用内「检查更新」的 `UPDATE_REPO`（`src-tauri/src/lib.rs`）同步改为 `Harrison-Yuan/meetra`，否则只能靠 GitHub 旧名重定向，旧名一旦被占用即失效。
+- 发布流水线用 `${{ github.repository }}` 动态拼接，自动跟随改名，无需改动。
+- 只改仓库/文档层面的名字：crate 名 `huiyi-core` / `huiyi-platform` / `huiyi-cli`、二进制 `huiyi-rust`、`package.json`、bundle id 与 `HUIYI_DATA` 等一律不动，开发命令（`-p huiyi-rust` 等）保持原样。
+- README 标题去掉旧 slug `· huiyi-rust`，改为「会译 Meetra」。
+
+---
+
 ## 硬规则（必须一直成立）
 
 - API Key 只进 macOS Keychain，绝不进 settings、日志、导出。
