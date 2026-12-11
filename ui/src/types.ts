@@ -265,6 +265,21 @@ export interface NotesReadyPayload {
   sessionId: string;
 }
 
+/** 识别模型在本机的状态。 */
+export interface ModelFileStatus {
+  id: string;
+  name: string;
+  ready: boolean;
+  verifiedBytes: number;
+  totalBytes: number;
+}
+
+export interface ModelProgressPayload {
+  model: string;
+  downloaded: number;
+  total: number;
+}
+
 /** 会中滚动生成的纪要，实时面板刷新「纪要」标签用。 */
 export interface LiveNotesPayload {
   sessionId: string;

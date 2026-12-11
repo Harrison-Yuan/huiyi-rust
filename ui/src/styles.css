@@ -260,6 +260,12 @@ select:focus {
   border: 1px solid rgba(34, 176, 125, 0.2);
 }
 
+.banner.warn {
+  background: rgba(214, 150, 43, 0.12);
+  color: #8a5a00;
+  border: 1px solid rgba(214, 150, 43, 0.25);
+}
+
 .banner.global {
   margin: 14px 26px 0;
 }
@@ -859,6 +865,42 @@ select:focus {
   color: var(--grey-soft);
   font-size: 11px;
   line-height: 1.6;
+}
+
+/* 识别模型下载状态与进度 */
+.model-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.model-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.model-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.model-bar .track {
+  flex: 1;
+  height: 5px;
+  border-radius: 999px;
+  background: #eef0f8;
+  overflow: hidden;
+}
+
+.model-bar .fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--indigo);
+  transition: width 0.3s linear;
 }
 
 .button-row {

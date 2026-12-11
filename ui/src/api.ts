@@ -13,6 +13,7 @@ import type {
   MeetingStatus,
   MicUsage,
   MediaPermissionStatus,
+  ModelFileStatus,
   NoteTemplate,
   PairingApplied,
   PairingCode,
@@ -77,6 +78,9 @@ export const api = {
   pickMediaFile: () => invoke<string | null>("pick_media_file"),
   importMedia: (path: string) => invoke<SessionSummary>("import_media", { path }),
   cancelImport: () => invoke<void>("cancel_import"),
+  modelStatus: () => invoke<ModelFileStatus[]>("model_status"),
+  downloadModel: (model: string) => invoke<void>("download_model", { model }),
+  cancelModelDownload: () => invoke<void>("cancel_model_download"),
   listTemplates: () => invoke<NoteTemplate[]>("list_templates"),
   saveTemplate: (template: NoteTemplate) =>
     invoke<NoteTemplate>("save_template", { template }),

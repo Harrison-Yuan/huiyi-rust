@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// 识别模型的种类；与 C# 版 `AsrModel` 一致。
@@ -330,7 +331,14 @@ impl ModelStore {
             progress(total, total);
             return Ok(());
         }
-        self.download_file(file, prefer_china_mirror, 0, total, progress)
+        self.download_file(
+            file,
+            prefer_china_mirror,
+            0,
+            total,
+            progress,
+            &AtomicBool::new(false),
+        )
     }
 
     /// 已经校验完成的大小，用于进度条与「已下载多少」。
@@ -354,16 +362,42 @@ impl ModelStore {
         prefer_china_mirror: bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<()> {
+        self.ensure_with_cancel(
+            model,
+            prefer_china_mirror,
+            progress,
+            &AtomicBool::new(false),
+        )
+    }
+
+    /// 同 `ensure`，但可以在界面点「取消」时停下；已下载的完整文件仍保留。
+    pub fn ensure_with_cancel(
+        &self,
+        model: AsrModel,
+        prefer_china_mirror: bool,
+        progress: &mut dyn FnMut(u64, u64),
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
         let files = files_for(model);
         let total: u64 = files.iter().map(|file| file.size()).sum();
         let mut done_before = 0u64;
         for file in files {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(CoreError::Message("下载已取消".into()));
+            }
             if self.file_ready(file) {
                 done_before += file.size();
                 progress(done_before, total);
                 continue;
             }
-            self.download_file(file, prefer_china_mirror, done_before, total, progress)?;
+            self.download_file(
+                file,
+                prefer_china_mirror,
+                done_before,
+                total,
+                progress,
+                cancelled,
+            )?;
             done_before += file.size();
             progress(done_before, total);
         }
@@ -385,6 +419,7 @@ impl ModelStore {
         done_before: u64,
         total: u64,
         progress: &mut dyn FnMut(u64, u64),
+        cancelled: &AtomicBool,
     ) -> Result<()> {
         let target = self.path_of(file.relative_path);
         if let Some(parent) = target.parent() {
@@ -413,7 +448,19 @@ impl ModelStore {
         let part = sidecar(&target, ".part");
         let mut last_error = String::new();
         for url in order_urls(file.urls, prefer_china_mirror) {
-            match self.fetch(&client, url, &part, done_before, total, progress) {
+            if cancelled.load(Ordering::Relaxed) {
+                let _ = fs::remove_file(&part);
+                return Err(CoreError::Message("下载已取消".into()));
+            }
+            match self.fetch(
+                &client,
+                url,
+                &part,
+                done_before,
+                total,
+                progress,
+                cancelled,
+            ) {
                 Ok(()) => {
                     let length = fs::metadata(&part)?.len();
                     let sha256 = sha256_of(&part)?;
@@ -431,6 +478,9 @@ impl ModelStore {
                 }
                 Err(error) => {
                     let _ = fs::remove_file(&part);
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Err(CoreError::Message("下载已取消".into()));
+                    }
                     last_error = format!("{url}：{error}");
                 }
             }
@@ -449,6 +499,7 @@ impl ModelStore {
         done_before: u64,
         total: u64,
         progress: &mut dyn FnMut(u64, u64),
+        cancelled: &AtomicBool,
     ) -> Result<()> {
         let mut response = client
             .get(url)
@@ -464,6 +515,9 @@ impl ModelStore {
         let mut buffer = vec![0u8; 1 << 16];
         let mut got = 0u64;
         loop {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(CoreError::Message("下载已取消".into()));
+            }
             let n = response
                 .read(&mut buffer)
                 .map_err(|error| CoreError::Message(format!("读取响应失败：{error}")))?;
@@ -570,6 +624,18 @@ mod tests {
         assert!(!store.is_vad_ready());
         assert_eq!(store.verified_bytes_for(AsrModel::SenseVoice), 0);
         assert!(store.total_bytes_for(AsrModel::SenseVoice) > 0);
+    }
+
+    #[test]
+    fn cancelled_download_stops_before_any_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let cancelled = AtomicBool::new(true);
+        let error = store
+            .ensure_with_cancel(AsrModel::SenseVoice, false, &mut |_, _| {}, &cancelled)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("下载已取消"), "{error}");
     }
 
     #[test]

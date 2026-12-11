@@ -20,6 +20,7 @@ import type {
   MeetingStatus,
   MicPayload,
   MicUser,
+  ModelFileStatus,
   MeetingNotes,
   NoteTemplate,
   NotesReadyPayload,
@@ -98,6 +99,7 @@ export function App() {
   const [meetingElapsed, setMeetingElapsed] = useState(0);
   const [meetingLines, setMeetingLines] = useState<TranscriptLine[]>([]);
   const [liveNotes, setLiveNotes] = useState<MeetingNotes | null>(null);
+  const [modelStates, setModelStates] = useState<ModelFileStatus[]>([]);
   const [partials, setPartials] = useState<PartialLine[]>([]);
   const [meetingBusy, setMeetingBusy] = useState(false);
   const [meetingError, setMeetingError] = useState<string | null>(null);
@@ -343,6 +345,26 @@ export function App() {
     return () => {
       disposed = true;
       stops.forEach((stop) => stop());
+    };
+  }, []);
+
+  // 识别模型是否就绪：没下载时在顶部提醒，并随下载完成自动刷新。
+  useEffect(() => {
+    const refresh = () => {
+      api.modelStatus().then(setModelStates).catch(() => {});
+    };
+    refresh();
+    let disposed = false;
+    let stop: (() => void) | null = null;
+    listen("model-ready", () => refresh())
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
     };
   }, []);
 
@@ -1155,6 +1177,25 @@ export function App() {
             <button onClick={() => setError(null)}>关闭</button>
           </div>
         )}
+
+        {settings &&
+          modelStates.length > 0 &&
+          !modelStates.some(
+            (model) => model.id === settings.asrModel && model.ready,
+          ) &&
+          view !== "settings" && (
+            <div className="banner warn global">
+              <span>
+                识别模型还没下载，开始会议前先下载（约{" "}
+                {Math.round(
+                  (modelStates.find((model) => model.id === settings.asrModel)
+                    ?.totalBytes ?? 0) / 1_000_000,
+                )}{" "}
+                MB）。
+              </span>
+              <button onClick={() => setView("settings")}>去下载</button>
+            </div>
+          )}
 
         {meeting.state === "idle" &&
           !detectDismissed &&

@@ -365,6 +365,7 @@ UI 参考（只参考交互与信息结构）：
 - 63 个 core 单测（M5 新增 16：WAV 往返、混音限幅、空通道删除、归档、m4a 解码回读、过期清理、Markdown/字幕/时钟/文件名、导入扩展名与错误）。
 - 暂停/继续与进度条（2026-12-11）：`Player` 增加 `duration`/`paused` 原子量，新增 `pause_playback`/`resume_playback` 命令与 `PlaybackStatus.paused`/`durationSeconds`；界面同一句点按在暂停与继续间切换，播放中显示进度条与「已播 / 总时长」，可随时停止；换会议时自动停掉上一场。`cargo test --workspace`（168 + 3 + 13）、clippy、UI 构建、`cargo tauri build --debug --bundles app` 均通过，应用启动/单实例/`quit` 后进程归零已确认；带真实录音的点句暂停/继续仍待人工点一次（本机无识别模型与音频记录）。
 - 导入取消与解码缓存（2026-12-11）：`import_with` 增加 `cancelled: &AtomicBool` 检查点（解码后、每 100 ms 块、收尾后），`cancel_import` 置位当前导入的标记；界面导入中把「导入音视频」换成「取消导入」，取消走 `setMessage("已取消导入")` 而不是错误横幅。解码缓存改名带会议目录，修掉两场同名 `audio.m4a` 共用缓存串音的隐患；清理过期录音时一并删缓存。新增单测 `cancelled_import_stops_before_touching_files`、`decode_cache_is_scoped_to_the_meeting_folder`。`cargo test --workspace`（172 + 3 + 13）、clippy、UI 构建、`.app` 打包与启动/退出均通过；真实长视频导入中途取消仍待人工点一次。
+- 识别模型下载（2026-12-11）：此前界面没有下载入口，用户只能跑 CLI，属于挡住核心功能的问题。现在设置页可看状态、下载、看进度、取消；主界面在模型未就绪时提示并跳设置；`ModelStore::ensure_with_cancel` 在写块循环里检查取消，取消后删 `.part`，完整文件保留。新增单测 `cancelled_download_stops_before_any_network`。`cargo test --workspace`（173 + 3 + 13）、clippy、UI 构建、`.app` 打包与启动/退出均通过；真实 268 MB 下载与断网重试仍待人工点一次。
 - `cargo check --workspace`、`npm --prefix ui run build` 通过。
 
 参考：`MediaImport.cs`、`WindowsMediaImport.cs`、`WindowsAudioArchive.cs`、`WordExport.cs`、`SessionPackage.cs`。
@@ -603,6 +604,11 @@ UI 参考（只参考交互与信息结构）：
   - [x] 屏幕与系统录音（`CGPreflightScreenCaptureAccess` 查询 + `CGRequestScreenCaptureAccess` 请求授权；未授权时提示「只能录麦克风，听不到电脑声音」）
   - [x] Input Monitoring（M9 已做：`permissions` 预检 + 设置页「全局快捷键与麦克风」卡片的引导与跳转）
   - [x] 管理员安装 BlackHole（设置页「虚拟麦克风」卡片：未安装时给出下载 → 安装（要管理员密码）→ 重新检测 → 切换默认输入的四步引导）
+- [x] 识别模型下载
+  - [x] 设置页「识别模型」下方显示就绪状态与体积，未就绪时可下载，带进度百分比与「取消下载」
+  - [x] 主界面在模型未就绪时显示顶部提醒（约多少 MB），一键跳到设置
+  - [x] 命令 `model_status` / `download_model` / `cancel_model_download`，事件 `model-progress` / `model-ready`；`ModelStore::ensure_with_cancel` 每读块检查取消
+  - [x] 下载完成的文件仍走大小 + SHA-256 + `.ok` 校验，不改硬规则
 - [x] 文档
   - [x] README 功能表（按「实时记录 / 翻译 / 纪要 / 同传 / 记录管理 / 录音回放 / 悬浮字幕 / macOS 集成 / 权限引导 / 更新发布」十组重写，补数据兼容与已知限制）
   - [x] `docs/roadmap.md` 更新（M1–M10 勾选与验证记录；参考实现映射改为按仓库实际文件，补「未移植」清单）

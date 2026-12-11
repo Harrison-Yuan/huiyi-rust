@@ -58,6 +58,8 @@ pub struct AppState {
     pub sync_status: Mutex<SyncStatusInfo>,
     /// 正在进行的导入；取消时置位，导入线程在下一个检查点停下。
     pub import_cancel: Mutex<Option<Arc<AtomicBool>>>,
+    /// 正在下载的识别模型；取消时置位。
+    pub model_download: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 /// 一次同步的状态快照。
@@ -124,6 +126,7 @@ impl AppState {
             voice_sample: Mutex::new(None),
             sync_status: Mutex::new(sync_status),
             import_cancel: Mutex::new(None),
+            model_download: Mutex::new(None),
         }
     }
 }
@@ -1335,6 +1338,101 @@ fn import_media(path: String, state: State<'_, AppState>) -> Result<SessionSumma
 #[tauri::command]
 fn cancel_import(state: State<'_, AppState>) {
     if let Ok(slot) = state.import_cancel.lock() {
+        if let Some(flag) = slot.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// 一个识别模型在本机的就绪状态与体积，设置页据此显示「下载」或「已就绪」。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelFileStatus {
+    id: &'static str,
+    name: &'static str,
+    ready: bool,
+    verified_bytes: u64,
+    total_bytes: u64,
+}
+
+#[tauri::command]
+fn model_status() -> Vec<ModelFileStatus> {
+    let store = ModelStore::from_paths();
+    AsrModel::ALL
+        .iter()
+        .map(|model| ModelFileStatus {
+            id: model.id(),
+            name: model.display_name(),
+            ready: store.is_ready(*model),
+            verified_bytes: store.verified_bytes_for(*model),
+            total_bytes: store.total_bytes_for(*model),
+        })
+        .collect()
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelProgressPayload {
+    model: String,
+    downloaded: u64,
+    total: u64,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ModelReadyPayload {
+    model: String,
+}
+
+/// 下载或补齐识别模型；进度经 `model-progress` 推给设置页。
+#[tauri::command(async)]
+fn download_model(
+    app: AppHandle,
+    model: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let model = AsrModel::parse(&model);
+    let prefer_mirror = state
+        .settings
+        .lock()
+        .map(|settings| settings.china_mirror)
+        .unwrap_or(true);
+    let store = ModelStore::from_paths();
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = state.model_download.lock() {
+        *slot = Some(Arc::clone(&cancel));
+    }
+    let handle = app.clone();
+    let id = model.id().to_string();
+    let result = store.ensure_with_cancel(
+        model,
+        prefer_mirror,
+        &mut |downloaded, total| {
+            let _ = handle.emit(
+                "model-progress",
+                ModelProgressPayload {
+                    model: id.clone(),
+                    downloaded,
+                    total,
+                },
+            );
+        },
+        &cancel,
+    );
+    if let Ok(mut slot) = state.model_download.lock() {
+        *slot = None;
+    }
+    result.map_err(|error| error.to_string())?;
+    let _ = app.emit("model-ready", ModelReadyPayload {
+        model: model.id().into(),
+    });
+    Ok(())
+}
+
+/// 取消模型下载；下一个读块检查点停下，留着的 `.part` 会删掉。
+#[tauri::command]
+fn cancel_model_download(state: State<'_, AppState>) {
+    if let Ok(slot) = state.model_download.lock() {
         if let Some(flag) = slot.as_ref() {
             flag.store(true, Ordering::Relaxed);
         }
@@ -3104,6 +3202,9 @@ pub fn run() {
             pick_media_file,
             import_media,
             cancel_import,
+            model_status,
+            download_model,
+            cancel_model_download,
             list_templates,
             save_template,
             duplicate_template,
