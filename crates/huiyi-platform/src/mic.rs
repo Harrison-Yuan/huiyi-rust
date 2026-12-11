@@ -21,6 +21,10 @@ type Handler = Arc<Mutex<dyn FnMut(MicEvent) + Send>>;
 pub struct MicMonitor {
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
+    /// 实际打开的设备名；设备被拔掉或默认输入变了，值班线程据此重开。
+    device_name: String,
+    /// cpal 报过错（拔设备时常见）；置位后由值班线程重开。
+    errored: Arc<AtomicBool>,
 }
 
 impl MicMonitor {
@@ -39,28 +43,47 @@ impl MicMonitor {
     {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let errored = Arc::new(AtomicBool::new(false));
+        let thread_errored = Arc::clone(&errored);
         let handler: Handler = Arc::new(Mutex::new(on_event));
-        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
+        let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<String, String>>(1);
         let device_name = name.map(str::to_string);
 
         let join = thread::Builder::new()
             .name("huiyi-mic".into())
             .spawn(move || {
-                if let Err(error) = run(thread_stop, handler.clone(), ready_tx.clone(), device_name)
-                {
+                if let Err(error) = run(
+                    thread_stop,
+                    handler.clone(),
+                    ready_tx.clone(),
+                    device_name,
+                    thread_errored,
+                ) {
                     let _ = ready_tx.send(Err(error));
                 }
             })
             .map_err(|error| format!("无法启动麦克风线程：{error}"))?;
 
         match ready_rx.recv_timeout(Duration::from_secs(3)) {
-            Ok(Ok(())) => Ok(Self {
+            Ok(Ok(opened)) => Ok(Self {
                 stop,
                 join: Some(join),
+                device_name: opened,
+                errored,
             }),
             Ok(Err(error)) => Err(error),
             Err(_) => Err("麦克风启动超时".into()),
         }
+    }
+
+    /// 实际打开的设备名。
+    pub fn device_name(&self) -> &str {
+        &self.device_name
+    }
+
+    /// 流报过错，需要重开。
+    pub fn needs_restart(&self) -> bool {
+        self.errored.load(Ordering::Relaxed)
     }
 
     pub fn stop(&mut self) {
@@ -80,8 +103,9 @@ impl Drop for MicMonitor {
 fn run(
     stop: Arc<AtomicBool>,
     handler: Handler,
-    ready: mpsc::SyncSender<Result<(), String>>,
+    ready: mpsc::SyncSender<Result<String, String>>,
     device_name: Option<String>,
+    errored: Arc<AtomicBool>,
 ) -> Result<(), String> {
     let host = cpal::default_host();
     let device = device_name
@@ -97,6 +121,7 @@ fn run(
         })
         .or_else(|| host.default_input_device())
         .ok_or_else(|| "没有可用的麦克风".to_string())?;
+    let opened = device.name().unwrap_or_else(|_| "默认麦克风".into());
     let supported = device
         .default_input_config()
         .map_err(|error| format!("无法读取麦克风格式：{error}"))?;
@@ -104,15 +129,15 @@ fn run(
     let config: cpal::StreamConfig = supported.into();
 
     let stream = match sample_format {
-        SampleFormat::F32 => build::<f32>(&device, &config, handler)?,
-        SampleFormat::I16 => build::<i16>(&device, &config, handler)?,
-        SampleFormat::U16 => build::<u16>(&device, &config, handler)?,
+        SampleFormat::F32 => build::<f32>(&device, &config, handler, Arc::clone(&errored))?,
+        SampleFormat::I16 => build::<i16>(&device, &config, handler, Arc::clone(&errored))?,
+        SampleFormat::U16 => build::<u16>(&device, &config, handler, Arc::clone(&errored))?,
         other => return Err(format!("暂不支持的麦克风采样格式：{other:?}")),
     };
     stream
         .play()
         .map_err(|error| format!("麦克风开始失败：{error}"))?;
-    let _ = ready.send(Ok(()));
+    let _ = ready.send(Ok(opened));
 
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(100));
@@ -131,6 +156,7 @@ fn build<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     handler: Handler,
+    errored: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String>
 where
     T: SizedSample + Send + 'static,
@@ -168,6 +194,7 @@ where
                 }
             },
             move |error| {
+                errored.store(true, Ordering::Relaxed);
                 if let Ok(mut handler) = error_handler.lock() {
                     handler(MicEvent::Error(format!("麦克风错误：{error}")));
                 }

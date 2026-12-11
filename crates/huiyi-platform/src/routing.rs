@@ -33,6 +33,13 @@ pub struct VirtualMicInfo {
     pub switch_tool: bool,
 }
 
+/// 当前默认输入设备名；用于判断麦克风有没有被拔掉或切走。
+pub fn default_input_name() -> Option<String> {
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|device| device.name().ok())
+}
+
 /// 列出系统音频设备；拿不到时返回空列表。
 pub fn devices() -> Devices {
     let host = cpal::default_host();
@@ -45,9 +52,7 @@ pub fn devices() -> Devices {
         Ok(iter) => iter.filter_map(|device| device.name().ok()).collect(),
         Err(_) => Vec::new(),
     };
-    let default_input = host
-        .default_input_device()
-        .and_then(|device| device.name().ok());
+    let default_input = default_input_name();
     let virtual_mic = routing::find_virtual_mic(&input).cloned();
 
     Devices {

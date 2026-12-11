@@ -727,6 +727,76 @@ fn stop_system_audio_now(state: &AppState) {
     }
 }
 
+/// 麦克风要不要重开：流报错（拔设备时常见），或默认输入换了。
+/// 同传打开时默认输入会被切到虚拟麦克风，这不是设备变化，不能跟着重开。
+fn mic_should_restart(
+    opened: &str,
+    current: Option<&str>,
+    errored: bool,
+    speak_enabled: bool,
+) -> bool {
+    if errored {
+        return true;
+    }
+    if speak_enabled {
+        return false;
+    }
+    matches!(current, Some(name) if name != opened)
+}
+
+/// 麦克风值班线程：拔耳机、切换默认麦克风、蓝牙重连后自动重开采集。
+fn spawn_mic_watch(app: AppHandle) {
+    let _ = std::thread::Builder::new()
+        .name("huiyi-mic-watch".into())
+        .spawn(move || {
+            let mut delay = 3u64;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(delay));
+                delay = 3;
+                let Some(state) = app.try_state::<AppState>() else {
+                    return;
+                };
+                let speak_enabled = state
+                    .settings
+                    .lock()
+                    .map(|settings| settings.speak_enabled)
+                    .unwrap_or(false);
+                let should_restart = {
+                    let Ok(guard) = state.mic.lock() else {
+                        continue;
+                    };
+                    guard.as_ref().is_some_and(|monitor| {
+                        mic_should_restart(
+                            monitor.device_name(),
+                            huiyi_platform::routing::default_input_name().as_deref(),
+                            monitor.needs_restart(),
+                            speak_enabled,
+                        )
+                    })
+                };
+                if !should_restart {
+                    continue;
+                }
+                stop_mic_monitor_now(&state);
+                match ensure_mic_monitor(&app, &state) {
+                    Ok(()) => huiyi_core::log::debug("mic: 设备变化，已重新打开"),
+                    Err(error) => {
+                        // 设备还没接回来：放慢重试，别每 3 秒弹一次错误。
+                        delay = 10;
+                        huiyi_core::log::debug(format!("mic: 重新打开失败 ({error})"));
+                        let _ = app.emit(
+                            "mic-event",
+                            MicPayload {
+                                level: None,
+                                error: Some(format!("麦克风已断开，重新打开失败：{error}")),
+                            },
+                        );
+                    }
+                }
+            }
+        });
+}
+
 #[tauri::command]
 fn start_mic_monitor(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     ensure_mic_monitor(&app, &state)
@@ -3128,6 +3198,7 @@ pub fn run() {
         .setup(|app| {
             app.manage(AppState::new());
             setup_tray(app)?;
+            spawn_mic_watch(app.handle().clone());
             // 字幕窗默认隐藏，但先把悬浮属性设好，之后 show 就是最终形态。
             let hide_from_captures = app
                 .try_state::<AppState>()
@@ -3282,4 +3353,42 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("运行会译失败");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mic_should_restart;
+
+    #[test]
+    fn mic_restarts_on_error_or_device_change() {
+        // 流报错：即便默认设备名没变也要重开。
+        assert!(mic_should_restart(
+            "MacBook 麦克风",
+            Some("MacBook 麦克风"),
+            true,
+            false
+        ));
+        // 默认输入换了（拔耳机、手动切换）。
+        assert!(mic_should_restart(
+            "AirPods",
+            Some("MacBook 麦克风"),
+            false,
+            false
+        ));
+        // 同传把默认输入切到 BlackHole：不是设备变化。
+        assert!(!mic_should_restart(
+            "MacBook 麦克风",
+            Some("BlackHole 2ch"),
+            false,
+            true
+        ));
+        // 没有默认设备时先不动，等流报错或设备回来。
+        assert!(!mic_should_restart("MacBook 麦克风", None, false, false));
+        assert!(!mic_should_restart(
+            "MacBook 麦克风",
+            Some("MacBook 麦克风"),
+            false,
+            false
+        ));
+    }
 }
