@@ -68,6 +68,8 @@ export const api = {
   playSessionLine: (id: string, t: number) =>
     invoke<PlaybackStatus>("play_session_line", { id, t }),
   stopPlayback: () => invoke<void>("stop_playback"),
+  pausePlayback: () => invoke<PlaybackStatus>("pause_playback"),
+  resumePlayback: () => invoke<PlaybackStatus>("resume_playback"),
   playbackStatus: () => invoke<PlaybackStatus>("playback_status"),
   exportSession: (id: string, format: string) =>
     invoke<ExportResult>("export_session", { id, format }),

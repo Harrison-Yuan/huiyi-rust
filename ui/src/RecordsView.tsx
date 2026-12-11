@@ -7,6 +7,7 @@ import {
   speakerLabel,
 } from "./format";
 import type {
+  ActivePlayback,
   NoteTemplate,
   Session,
   SessionGroup,
@@ -29,7 +30,7 @@ interface Props {
   loading: boolean;
   importing: boolean;
   exportPath: string | null;
-  playingLineId: string | null;
+  playback: ActivePlayback | null;
   onSelect: (id: string) => void;
   onRefresh: () => void;
   onReloadSession: () => void;
@@ -38,6 +39,7 @@ interface Props {
   onExport: (format: string) => void;
   onReveal: (path: string) => void;
   onPlayLine: (line: TranscriptLine) => void;
+  onStopPlay: () => void;
   onError: (message: string) => void;
 }
 
@@ -50,7 +52,7 @@ export function RecordsView({
   loading,
   importing,
   exportPath,
-  playingLineId,
+  playback,
   onSelect,
   onRefresh,
   onReloadSession,
@@ -59,6 +61,7 @@ export function RecordsView({
   onExport,
   onReveal,
   onPlayLine,
+  onStopPlay,
   onError,
 }: Props) {
   const [query, setQuery] = useState("");
@@ -351,11 +354,12 @@ export function RecordsView({
                 groupId={selectedSummary?.groupId ?? null}
                 archived={selectedSummary?.archived ?? false}
                 exportPath={exportPath}
-                playingLineId={playingLineId}
+                playback={playback}
                 confirmDelete={confirmDelete === session.id}
                 onExport={onExport}
                 onReveal={onReveal}
                 onPlayLine={onPlayLine}
+                onStopPlay={onStopPlay}
                 onArchive={() =>
                   void archive(!(selectedSummary?.archived ?? false))
                 }
@@ -381,11 +385,12 @@ function SessionDetail({
   groupId,
   archived,
   exportPath,
-  playingLineId,
+  playback,
   confirmDelete,
   onExport,
   onReveal,
   onPlayLine,
+  onStopPlay,
   onArchive,
   onDelete,
   onMoveGroup,
@@ -400,11 +405,12 @@ function SessionDetail({
   groupId: string | null;
   archived: boolean;
   exportPath: string | null;
-  playingLineId: string | null;
+  playback: ActivePlayback | null;
   confirmDelete: boolean;
   onExport: (format: string) => void;
   onReveal: (path: string) => void;
   onPlayLine: (line: TranscriptLine) => void;
+  onStopPlay: () => void;
   onArchive: () => void;
   onDelete: () => void;
   onMoveGroup: (groupId: string) => void;
@@ -627,41 +633,78 @@ function SessionDetail({
           <p className="muted">这场会议还没有识别到语音。</p>
         ) : (
           <ol className="lines">
-            {session.lines.map((line) => (
-              <li key={line.id} className={line.starred ? "starred" : ""}>
-                <div className="line-rail">
-                  {session.hasAudio ? (
-                    <button
-                      className={`line-play ${playingLineId === line.id ? "on" : ""}`}
-                      title="从这句开始播放"
-                      onClick={() => onPlayLine(line)}
+            {session.lines.map((line) => {
+              const active = playback?.lineId === line.id;
+              const percent =
+                active && playback && playback.durationSeconds > 0
+                  ? Math.min(
+                      100,
+                      (playback.positionSeconds / playback.durationSeconds) * 100,
+                    )
+                  : 0;
+              return (
+                <li key={line.id} className={line.starred ? "starred" : ""}>
+                  <div className="line-rail">
+                    {session.hasAudio ? (
+                      <button
+                        className={`line-play ${active ? "on" : ""}`}
+                        title={
+                          active
+                            ? playback?.paused
+                              ? "继续播放"
+                              : "暂停播放"
+                            : "从这句开始播放"
+                        }
+                        onClick={() => onPlayLine(line)}
+                      >
+                        {active ? (playback?.paused ? "▶" : "❚❚") : "▶"}
+                      </button>
+                    ) : null}
+                    <span className="clock">{formatClock(line.t)}</span>
+                    <span
+                      className={`speaker ${line.speaker === "me" ? "me" : ""}`}
                     >
-                      {playingLineId === line.id ? "■" : "▶"}
+                      {speakerLabel(line, session)}
+                    </span>
+                    <button
+                      className={`line-star ${line.starred ? "on" : ""}`}
+                      title={line.starred ? "取消标星" : "标星"}
+                      onClick={() => onToggleStar(line)}
+                    >
+                      {line.starred ? "★" : "☆"}
                     </button>
-                  ) : null}
-                  <span className="clock">{formatClock(line.t)}</span>
-                  <span
-                    className={`speaker ${line.speaker === "me" ? "me" : ""}`}
-                  >
-                    {speakerLabel(line, session)}
-                  </span>
-                  <button
-                    className={`line-star ${line.starred ? "on" : ""}`}
-                    title={line.starred ? "取消标星" : "标星"}
-                    onClick={() => onToggleStar(line)}
-                  >
-                    {line.starred ? "★" : "☆"}
-                  </button>
-                </div>
-                <div className="line-text">
-                  <p className="src">{line.src}</p>
-                  {line.dst && <p className="dst">{line.dst}</p>}
-                  {line.fixes && line.fixes.length > 0 && (
-                    <span className="pill indigo">词库已纠正</span>
-                  )}
-                </div>
-              </li>
-            ))}
+                  </div>
+                  <div className="line-text">
+                    <p className="src">{line.src}</p>
+                    {line.dst && <p className="dst">{line.dst}</p>}
+                    {line.fixes && line.fixes.length > 0 && (
+                      <span className="pill indigo">词库已纠正</span>
+                    )}
+                    {active && playback && (
+                      <div className="line-progress">
+                        <span className="track">
+                          <span
+                            className="fill"
+                            style={{ width: `${percent}%` }}
+                          />
+                        </span>
+                        <span className="clock">
+                          {formatClock(playback.positionSeconds)} /{" "}
+                          {formatClock(playback.durationSeconds)}
+                        </span>
+                        <button
+                          className="line-stop"
+                          title="停止播放"
+                          onClick={onStopPlay}
+                        >
+                          ■
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
           </ol>
         )}
       </article>

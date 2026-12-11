@@ -66,7 +66,7 @@ pub async fn check_provider(provider: &AiProvider, key: Option<&str>) -> Result<
     if !response.status().is_success() {
         let status = response.status().as_u16();
         let text = response.text().await.unwrap_or_default();
-        return Err(format!("{status} {}", short_error(&text)));
+        return Err(friendly_error(status, &text));
     }
     Ok(())
 }
@@ -89,7 +89,7 @@ pub async fn list_models(provider: &AiProvider, key: Option<&str>) -> Result<Vec
     if !response.status().is_success() {
         let status = response.status().as_u16();
         let text = response.text().await.unwrap_or_default();
-        return Err(format!("{status} {}", short_error(&text)));
+        return Err(friendly_error(status, &text));
     }
     let value: Value = response
         .json()
@@ -168,7 +168,7 @@ pub fn chat(
     if !response.status().is_success() {
         let status = response.status().as_u16();
         let text = response.text().unwrap_or_default();
-        return Err(format!("{status} {}", short_error(&text)));
+        return Err(friendly_error(status, &text));
     }
     let value: Value = response
         .json()
@@ -183,6 +183,21 @@ pub fn chat(
         return Err("模型没有返回内容".into());
     }
     Ok(content)
+}
+
+/// 把 HTTP 状态翻成人话：密钥、权限、限流、模型名各有各的提示。
+///
+/// 平台自己的 message 仍然附在后面，方便排查；但不把密钥或请求头带出去。
+pub fn friendly_error(status: u16, text: &str) -> String {
+    let detail = short_error(text);
+    match status {
+        401 | 403 => format!("密钥无效或没有权限（{status}）：{detail}"),
+        404 => format!("接口地址或模型名不对（404）：{detail}"),
+        408 => "请求超时，检查网络后重试".to_string(),
+        429 => format!("请求太频繁或额度用尽（429）：{detail}"),
+        500..=599 => format!("服务端暂时不可用（{status}），稍后再试"),
+        _ => format!("{status} {detail}"),
+    }
 }
 
 /// 从平台错误 JSON 里取一句短说明；不包含请求头或密钥。
@@ -231,6 +246,19 @@ mod tests {
     fn short_error_extracts_provider_message() {
         let text = r#"{"error":{"message":"invalid api key"}}"#;
         assert_eq!(short_error(text), "invalid api key");
+    }
+
+    #[test]
+    fn friendly_error_says_what_to_fix() {
+        let body = r#"{"error":{"message":"invalid api key"}}"#;
+        assert!(friendly_error(401, body).contains("密钥无效"));
+        assert!(friendly_error(403, "").contains("没有权限"));
+        assert!(friendly_error(404, "").contains("模型名"));
+        assert!(friendly_error(429, body).contains("太频繁"));
+        assert!(friendly_error(503, "").contains("服务端暂时不可用"));
+        assert_eq!(friendly_error(418, ""), "418 请求失败");
+        // 超时不该把空 detail 拼进去。
+        assert_eq!(friendly_error(408, ""), "请求超时，检查网络后重试");
     }
 
     #[test]

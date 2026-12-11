@@ -289,7 +289,7 @@ UI 参考（只参考交互与信息结构）：
   - [x] 永不发送 `max_tokens`，按预设关闭 thinking
   - [x] 未配置时直接判为不可用，不发起请求
   - [ ] 优先级门、平台间隔（并发限流）（平台间隔已在机翻侧实现：失败后退避 15 秒起翻倍；AI 侧只有超时，没有并发/间隔控制，草稿与整句共用一条队列、无优先级）
-  - [ ] 错误分类：key、网络、限流、模型（目前只把平台返回的 message 透给界面，未按 401/429/网络/模型不存在分类给不同提示）
+  - [x] 错误分类：key、网络、限流、模型（`ai::friendly_error`：401/403 提示密钥或权限、404 提示地址或模型名、408 提示超时、429 提示限流或额度、5xx 提示服务端不可用，并附平台 message；单测覆盖 7 种状态）
 - [x] `huiyi-core::notes`
   - [x] 内置纪要模板的 prompt（`templates::builtin` 共 15 个）
   - [x] 宽松 JSON 解析（代码块、结尾逗号）
@@ -316,6 +316,7 @@ UI 参考（只参考交互与信息结构）：
 - `huiyi-cli meeting <英文 wav> --translate --target zh-CN` → `session.json` 写入 `dst`，`srcLang: en`、`dstLang: zh-CN`。
 - 本机网络下火山与 Yandex 可用；TranSmart / Google / Bing 失败后自动退避，不影响自动模式出结果。
 - 47 个 Rust 单元测试通过（M4 新增 8 个：语言判断、译文脚本检查、语言码映射、无网络翻译、纪要与模板解析）。
+- 错误分类（2026-12-11）：HTTP 失败统一走 `ai::friendly_error`，401/403、404、408、429、5xx 各给人话提示，平台 message 截断 200 字附后；新增单测 `friendly_error_says_what_to_fix`。真实 key 下的错误提示仍待人工点一次。
 
 参考：`Translator.cs`、`MachineTranslators.cs`、`Notes.cs`、`NoteTemplates.cs`。
 
@@ -333,7 +334,7 @@ UI 参考（只参考交互与信息结构）：
 - [x] 点句回放
   - [x] 播放到句首位置（cpal 输出，16 kHz → 设备采样率重采样）
   - [x] 点击逐字稿播放/停止
-  - [ ] 暂停/继续与进度条（播放器已支持 pause/resume/position，界面只接了播放与停止；未做）
+  - [x] 暂停/继续与进度条（`Player` 维护 `paused`/`duration`，新增 `pause_playback`/`resume_playback`；逐字稿同一句点按在暂停与继续间切换，播放中显示进度条与「已播 / 总时长」，可随时停止）
   - [ ] m4a 预解码到缓存后再切句（未做：首次点句整段解码，之后走系统缓存）
 - [x] 媒体导入（`huiyi-core::import`）
   - [x] ffmpeg 解码（装了就用，支持视频容器）
@@ -361,6 +362,7 @@ UI 参考（只参考交互与信息结构）：
 - `huiyi-cli export <id> --format srt` → `1 / 00:00:00,070 --> 00:00:07,180 / 正文`；`--format md` → 标题、时间、逐字稿。
 - `huiyi-cli import /tmp/huiyi-zh.wav --title 导入的会议` → 1 句、时长 7.9 秒、识别用时 3.0 秒，音频归档为 `audio.m4a`。
 - 63 个 core 单测（M5 新增 16：WAV 往返、混音限幅、空通道删除、归档、m4a 解码回读、过期清理、Markdown/字幕/时钟/文件名、导入扩展名与错误）。
+- 暂停/继续与进度条（2026-12-11）：`Player` 增加 `duration`/`paused` 原子量，新增 `pause_playback`/`resume_playback` 命令与 `PlaybackStatus.paused`/`durationSeconds`；界面同一句点按在暂停与继续间切换，播放中显示进度条与「已播 / 总时长」，可随时停止；换会议时自动停掉上一场。`cargo test --workspace`（168 + 3 + 13）、clippy、UI 构建、`cargo tauri build --debug --bundles app` 均通过，应用启动/单实例/`quit` 后进程归零已确认；带真实录音的点句暂停/继续仍待人工点一次（本机无识别模型与音频记录）。
 - `cargo check --workspace`、`npm --prefix ui run build` 通过。
 
 参考：`MediaImport.cs`、`WindowsMediaImport.cs`、`WindowsAudioArchive.cs`、`WordExport.cs`、`SessionPackage.cs`。
@@ -632,9 +634,9 @@ UI 参考（只参考交互与信息结构）：
 功能缺口（参考实现有、这里没做）：
 
 - 设备插拔后自动重新打开采集（M2）
-- AI 侧并发/优先级门与错误分类（M4）
+- AI 侧并发/优先级门（M4）
 - 实时纪要节流、会中「纪要」标签、超长会议分块生成（M4）
-- 播放暂停/进度条、m4a 预解码缓存、取消导入、视频链接导入、Word `.docx` 导出（M5）
+- m4a 预解码缓存、取消导入、视频链接导入、Word `.docx` 导出（M5）
 - 会后整场重分人、跨会议声纹库、AI 猜名、词库拼音/繁简匹配与 AI 二次确认（M6）
 - C# 的 `RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend` 未移植
 

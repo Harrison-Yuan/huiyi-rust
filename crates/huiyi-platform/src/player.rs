@@ -30,7 +30,9 @@ pub struct Player {
     sender: Sender<Command>,
     join: Option<JoinHandle<()>>,
     position_ms: Arc<AtomicU64>,
+    duration_ms: Arc<AtomicU64>,
     playing: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -43,19 +45,25 @@ impl Player {
     pub fn open_named(name: Option<&str>) -> Result<Self, String> {
         let (sender, receiver) = mpsc::channel();
         let position_ms = Arc::new(AtomicU64::new(0));
+        let duration_ms = Arc::new(AtomicU64::new(0));
         let playing = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(), String>>(1);
         let device_name = name.map(str::to_string);
 
         let thread_position = Arc::clone(&position_ms);
+        let thread_duration = Arc::clone(&duration_ms);
         let thread_playing = Arc::clone(&playing);
+        let thread_paused = Arc::clone(&paused);
         let join = thread::Builder::new()
             .name("huiyi-player".into())
             .spawn(move || {
                 run(
                     receiver,
                     thread_position,
+                    thread_duration,
                     thread_playing,
+                    thread_paused,
                     ready_tx,
                     device_name,
                 )
@@ -67,7 +75,9 @@ impl Player {
                 sender,
                 join: Some(join),
                 position_ms,
+                duration_ms,
                 playing,
+                paused,
             }),
             Ok(Err(error)) => Err(error),
             Err(_) => Err("播放设备启动超时".into()),
@@ -109,8 +119,18 @@ impl Player {
         self.position_ms.load(Ordering::Relaxed) as f64 / 1000.0
     }
 
+    /// 当前这段音频的总时长（秒）；没在播时为 0。
+    pub fn duration_seconds(&self) -> f64 {
+        self.duration_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
     pub fn is_playing(&self) -> bool {
         self.playing.load(Ordering::Relaxed)
+    }
+
+    /// 是不是暂停在中途（区别于播完或没播）。
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
     }
 }
 
@@ -133,7 +153,9 @@ fn device_matches(device: &cpal::Device, want: &str) -> bool {
 fn run(
     receiver: Receiver<Command>,
     position_ms: Arc<AtomicU64>,
+    duration_ms: Arc<AtomicU64>,
     playing: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     ready: SyncSender<Result<(), String>>,
     device_name: Option<String>,
 ) {
@@ -172,6 +194,7 @@ fn run(
                 reply,
             } => {
                 playing.store(false, Ordering::Relaxed);
+                paused.store(false, Ordering::Relaxed);
                 // 先放掉上一段，避免两个输出流同时占着设备。
                 drop(stream.take());
                 let data = if rate == device_rate {
@@ -180,6 +203,10 @@ fn run(
                     Resampler::new(rate, device_rate).process(&samples)
                 };
                 let offset = ((start * device_rate as f64) as usize).min(data.len());
+                duration_ms.store(
+                    (data.len() as f64 * 1000.0 / device_rate as f64) as u64,
+                    Ordering::Relaxed,
+                );
                 let cursor = Arc::new(AtomicUsize::new(offset));
                 position_ms.store(
                     (offset as f64 * 1000.0 / device_rate as f64) as u64,
@@ -233,19 +260,28 @@ fn run(
                     }
                 }
             }
-            Command::Pause => playing.store(false, Ordering::Relaxed),
+            Command::Pause => {
+                if stream.is_some() {
+                    playing.store(false, Ordering::Relaxed);
+                    paused.store(true, Ordering::Relaxed);
+                }
+            }
             Command::Resume => {
                 if stream.is_some() {
                     playing.store(true, Ordering::Relaxed);
+                    paused.store(false, Ordering::Relaxed);
                 }
             }
             Command::Stop => {
                 playing.store(false, Ordering::Relaxed);
+                paused.store(false, Ordering::Relaxed);
                 drop(stream.take());
                 position_ms.store(0, Ordering::Relaxed);
+                duration_ms.store(0, Ordering::Relaxed);
             }
             Command::Shutdown => {
                 playing.store(false, Ordering::Relaxed);
+                paused.store(false, Ordering::Relaxed);
                 drop(stream.take());
                 break;
             }

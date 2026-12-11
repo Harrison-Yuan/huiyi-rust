@@ -267,7 +267,19 @@ export interface NotesReadyPayload {
 
 export interface PlaybackStatus {
   playing: boolean;
+  /** 暂停在中途：此时 playing 为 false，但仍可继续。 */
+  paused: boolean;
   positionSeconds: number;
+  /** 当前这段音频的总时长；没在播时为 0。 */
+  durationSeconds: number;
+}
+
+/** 界面上正在播的那一句，以及它的进度。 */
+export interface ActivePlayback {
+  lineId: string;
+  paused: boolean;
+  positionSeconds: number;
+  durationSeconds: number;
 }
 
 export interface ExportResult {

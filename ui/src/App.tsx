@@ -6,6 +6,7 @@ import { RecordsView } from "./RecordsView";
 import { SettingsView } from "./SettingsView";
 import { TodoView } from "./TodoView";
 import type {
+  ActivePlayback,
   AiProvider,
   AppInfo,
   AppSettings,
@@ -100,7 +101,7 @@ export function App() {
 
   const [importing, setImporting] = useState(false);
   const [exportPath, setExportPath] = useState<string | null>(null);
-  const [playingLineId, setPlayingLineId] = useState<string | null>(null);
+  const [playing, setPlaying] = useState<ActivePlayback | null>(null);
   const [dropActive, setDropActive] = useState(false);
   const [meetingApps, setMeetingApps] = useState<MeetingApp[]>([]);
   const [micUsers, setMicUsers] = useState<MicUser[]>([]);
@@ -377,19 +378,32 @@ export function App() {
     };
   }, [settings?.meetingDetectPrompt]);
 
-  // 播完自动收起「正在播放」状态。
+  // 播放进度：播完就收起；暂停时留着进度条，方便继续。
   useEffect(() => {
-    if (!playingLineId) return;
+    if (!playing) return;
     const timer = window.setInterval(() => {
       api
         .playbackStatus()
         .then((status) => {
-          if (!status.playing) setPlayingLineId(null);
+          if (!status.playing && !status.paused) {
+            setPlaying(null);
+            return;
+          }
+          setPlaying((previous) =>
+            previous
+              ? {
+                  ...previous,
+                  paused: status.paused,
+                  positionSeconds: status.positionSeconds,
+                  durationSeconds: status.durationSeconds,
+                }
+              : previous,
+          );
         })
         .catch(() => {});
-    }, 1000);
+    }, 500);
     return () => window.clearInterval(timer);
-  }, [playingLineId]);
+  }, [playing?.lineId]);
 
   // 按住右 Option 做同传：识别 → 翻译 → 朗读。
   useEffect(() => {
@@ -545,7 +559,11 @@ export function App() {
     setSelectedId(id);
     setSession(null);
     setExportPath(null);
-    setPlayingLineId(null);
+    // 换一场会议时停掉上一场的播放，免得声音还在响却没有进度条。
+    if (playing) {
+      setPlaying(null);
+      void api.stopPlayback().catch(() => {});
+    }
     setLoading(true);
     try {
       setSession(await api.getSession(id));
@@ -1006,18 +1024,40 @@ export function App() {
 
   const togglePlayLine = async (line: TranscriptLine) => {
     if (!session) return;
-    if (playingLineId === line.id) {
-      await api.stopPlayback().catch(() => {});
-      setPlayingLineId(null);
+    if (playing?.lineId === line.id) {
+      // 同一句：在暂停与继续之间切换。
+      try {
+        const status = playing.paused
+          ? await api.resumePlayback()
+          : await api.pausePlayback();
+        setPlaying({
+          lineId: line.id,
+          paused: status.paused,
+          positionSeconds: status.positionSeconds,
+          durationSeconds: status.durationSeconds,
+        });
+      } catch (reason) {
+        setError(readError(reason));
+      }
       return;
     }
     try {
-      await api.playSessionLine(session.id, line.t);
-      setPlayingLineId(line.id);
+      const status = await api.playSessionLine(session.id, line.t);
+      setPlaying({
+        lineId: line.id,
+        paused: false,
+        positionSeconds: status.positionSeconds,
+        durationSeconds: status.durationSeconds,
+      });
     } catch (reason) {
-      setPlayingLineId(null);
+      setPlaying(null);
       setError(readError(reason));
     }
+  };
+
+  const stopPlayLine = async () => {
+    await api.stopPlayback().catch(() => {});
+    setPlaying(null);
   };
 
   return (
@@ -1142,7 +1182,7 @@ export function App() {
             loading={loading}
             importing={importing}
             exportPath={exportPath}
-            playingLineId={playingLineId}
+            playback={playing}
             onSelect={(id) => void selectSession(id)}
             onRefresh={() => void refresh()}
             onReloadSession={() => {
@@ -1153,6 +1193,7 @@ export function App() {
             onExport={(format) => void exportSession(format)}
             onReveal={revealExport}
             onPlayLine={(line) => void togglePlayLine(line)}
+            onStopPlay={() => void stopPlayLine()}
             onError={(message) => setError(message)}
           />
         ) : view === "todos" ? (

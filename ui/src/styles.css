@@ -1172,6 +1172,48 @@ select:focus {
   color: #fff;
 }
 
+/* 正在播的那一句：进度条与停止按钮 */
+.line-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.line-progress .track {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: #eef0f8;
+  overflow: hidden;
+}
+
+.line-progress .fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--indigo);
+  transition: width 0.4s linear;
+}
+
+.line-stop {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--grey);
+  font-size: 8px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.line-stop:hover {
+  border-color: var(--indigo);
+  color: var(--indigo);
+}
+
 .button-row.centered {
   justify-content: center;
 }

@@ -976,7 +976,31 @@ fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
 #[serde(rename_all = "camelCase")]
 struct PlaybackStatus {
     playing: bool,
+    /// 暂停在中途（区别于播完或没播）。
+    paused: bool,
     position_seconds: f64,
+    /// 当前这段音频的总时长；没在播时为 0。
+    duration_seconds: f64,
+}
+
+impl PlaybackStatus {
+    fn idle() -> Self {
+        Self {
+            playing: false,
+            paused: false,
+            position_seconds: 0.0,
+            duration_seconds: 0.0,
+        }
+    }
+
+    fn of(player: &Player) -> Self {
+        Self {
+            playing: player.is_playing(),
+            paused: player.is_paused(),
+            position_seconds: player.position_seconds(),
+            duration_seconds: player.duration_seconds(),
+        }
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1007,10 +1031,38 @@ fn play_session_line(
     }
     let player = guard.as_ref().expect("播放器刚打开");
     player.play(samples, rate, t)?;
-    Ok(PlaybackStatus {
-        playing: true,
-        position_seconds: t.max(0.0),
-    })
+    Ok(PlaybackStatus::of(player))
+}
+
+/// 暂停播放；`resume_playback` 继续。
+#[tauri::command]
+fn pause_playback(state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    let guard = state
+        .player
+        .lock()
+        .map_err(|_| "播放器被占用".to_string())?;
+    match guard.as_ref() {
+        Some(player) => {
+            player.pause();
+            Ok(PlaybackStatus::of(player))
+        }
+        None => Ok(PlaybackStatus::idle()),
+    }
+}
+
+#[tauri::command]
+fn resume_playback(state: State<'_, AppState>) -> Result<PlaybackStatus, String> {
+    let guard = state
+        .player
+        .lock()
+        .map_err(|_| "播放器被占用".to_string())?;
+    match guard.as_ref() {
+        Some(player) => {
+            player.resume();
+            Ok(PlaybackStatus::of(player))
+        }
+        None => Ok(PlaybackStatus::idle()),
+    }
 }
 
 #[tauri::command]
@@ -1030,14 +1082,8 @@ fn playback_status(state: State<'_, AppState>) -> Result<PlaybackStatus, String>
         .lock()
         .map_err(|_| "播放器被占用".to_string())?;
     Ok(match guard.as_ref() {
-        Some(player) => PlaybackStatus {
-            playing: player.is_playing(),
-            position_seconds: player.position_seconds(),
-        },
-        None => PlaybackStatus {
-            playing: false,
-            position_seconds: 0.0,
-        },
+        Some(player) => PlaybackStatus::of(player),
+        None => PlaybackStatus::idle(),
     })
 }
 
@@ -1107,7 +1153,7 @@ fn pick_media_file() -> Result<Option<String>, String> {
             return Ok(None);
         }
         let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        return Ok(if path.is_empty() { None } else { Some(path) });
+        Ok(if path.is_empty() { None } else { Some(path) })
     }
     #[cfg(not(target_os = "macos"))]
     Err("当前平台请把文件拖进窗口导入".into())
@@ -1719,10 +1765,7 @@ fn speak_text(
     }
     let player = guard.as_ref().expect("播放器刚打开");
     player.play(samples, rate, 0.0)?;
-    Ok(PlaybackStatus {
-        playing: true,
-        position_seconds: 0.0,
-    })
+    Ok(PlaybackStatus::of(player))
 }
 
 /// 录制样本最多 60 秒，避免按键卡住时无限增长。
@@ -1988,10 +2031,7 @@ fn preview_clone_voice(
     }
     let player = guard.as_ref().expect("播放器刚打开");
     player.play(samples, rate, 0.0)?;
-    Ok(PlaybackStatus {
-        playing: true,
-        position_seconds: 0.0,
-    })
+    Ok(PlaybackStatus::of(player))
 }
 
 /// 同步需要的本地数据：会议库 + 词库 + 模板 + 分组，直接读写现有文件。
@@ -2910,6 +2950,8 @@ pub fn run() {
             meeting_status,
             stop_meeting,
             play_session_line,
+            pause_playback,
+            resume_playback,
             stop_playback,
             playback_status,
             export_session,
