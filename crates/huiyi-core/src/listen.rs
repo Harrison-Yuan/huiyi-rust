@@ -448,7 +448,7 @@ fn run_worker(
 ) {
     let mut tagger = Tagger::with_default_threshold();
     while let Ok(job) = receiver.recv() {
-        let event = match job {
+        let found = match job {
             Job::Partial {
                 source,
                 samples,
@@ -457,14 +457,14 @@ fn run_worker(
                 let recognized = recognizer.recognize(&samples);
                 let (text, _) = apply_glossary(&glossary, &recognized.text);
                 if text.is_empty() {
-                    None
+                    Vec::new()
                 } else {
-                    Some(ListenEvent::Partial {
+                    vec![ListenEvent::Partial {
                         source,
                         text,
                         lang: recognized.lang,
                         start,
-                    })
+                    }]
                 }
             }
             Job::Final {
@@ -473,34 +473,55 @@ fn run_worker(
                 start,
                 end,
             } => {
-                let recognized = recognizer.recognize(&samples);
-                let (text, fixes) = apply_glossary(&glossary, &recognized.text);
-                if text.is_empty() {
-                    None
-                } else {
+                // 两个人接着说话、中间没有停顿时，VAD 会并成一句；
+                // 句内声纹突变就在这里切开，各自识别、各自分人。
+                let cuts = voices
+                    .as_ref()
+                    .map(|prints| prints.find_changes(&samples))
+                    .unwrap_or_default();
+                let mut pieces = Vec::with_capacity(cuts.len() + 1);
+                let mut from = 0;
+                for cut in cuts {
+                    if cut > from && cut < samples.len() {
+                        pieces.push((from, cut));
+                        from = cut;
+                    }
+                }
+                pieces.push((from, samples.len()));
+                let mut found = Vec::new();
+                for (from, to) in pieces {
+                    let slice = &samples[from..to];
+                    let recognized = recognizer.recognize(slice);
+                    let (text, fixes) = apply_glossary(&glossary, &recognized.text);
+                    if text.is_empty() {
+                        continue;
+                    }
                     // 声纹只在完整句子上算；太短的句子 embed 会直接返回 None。
                     let voice = voices
                         .as_ref()
-                        .and_then(|prints| prints.embed(&samples))
+                        .and_then(|prints| prints.embed(slice))
                         .map(|embedding| tagger.assign(&embedding));
-                    Some(ListenEvent::Final(HeardLine {
+                    let offset = from as f64 / SAMPLE_RATE as f64;
+                    let part_end = start + to as f64 / SAMPLE_RATE as f64;
+                    found.push(ListenEvent::Final(HeardLine {
                         source,
                         text,
                         lang: recognized.lang,
-                        start,
-                        end,
+                        start: start + offset,
+                        end: if to == samples.len() { end } else { part_end },
                         voice,
                         fixes,
-                    }))
+                    }));
                 }
+                found
             }
         };
-        if let Some(event) = event {
-            let mut events = match events.lock() {
+        if !found.is_empty() {
+            let mut queued = match events.lock() {
                 Ok(events) => events,
                 Err(poisoned) => poisoned.into_inner(),
             };
-            events.push(event);
+            queued.extend(found);
         }
     }
 }

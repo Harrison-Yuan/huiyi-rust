@@ -97,6 +97,21 @@ impl ModelFile {
 }
 
 const SPEAKER_FILE: &str = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx";
+/// 整场重新分人用的 pyannote 3.0 分段模型。
+const SEGMENTATION_FILE: &str = "sherpa-onnx-pyannote-segmentation-3-0.onnx";
+
+/// 会后整场重新分人的分段模型；只有用到时才下载，不算进识别模型的总量。
+pub const DIARIZATION_FILES: &[ModelFile] = &[ModelFile {
+    relative_path: SEGMENTATION_FILE,
+    urls: &[
+        "https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
+        "https://hf-mirror.com/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/main/model.onnx",
+    ],
+    versions: &[ModelVersion {
+        size: 5_992_913,
+        sha256: "220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079",
+    }],
+}];
 
 /// SenseVoice 识别模型（中/英/日/韩/粤）。
 pub const SENSE_VOICE_FILES: &[ModelFile] = &[
@@ -314,6 +329,43 @@ impl ModelStore {
             .find(|file| file.relative_path == SPEAKER_FILE)
             .map(|file| self.file_ready(file))
             .unwrap_or(false)
+    }
+
+    /// 分段模型（pyannote 3.0）的路径。
+    pub fn segmentation_model_path(&self) -> PathBuf {
+        self.path_of(SEGMENTATION_FILE)
+    }
+
+    pub fn is_diarization_ready(&self) -> bool {
+        DIARIZATION_FILES.iter().all(|file| self.file_ready(file))
+    }
+
+    /// 补齐整场重新分人要用的分段模型（约 5.7 MB）。
+    pub fn ensure_diarization(
+        &self,
+        prefer_china_mirror: bool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<()> {
+        let total: u64 = DIARIZATION_FILES.iter().map(|file| file.size()).sum();
+        let mut done = 0u64;
+        for file in DIARIZATION_FILES {
+            if self.file_ready(file) {
+                done += file.size();
+                progress(done, total);
+                continue;
+            }
+            self.download_file(
+                file,
+                prefer_china_mirror,
+                done,
+                total,
+                progress,
+                &AtomicBool::new(false),
+            )?;
+            done += file.size();
+            progress(done, total);
+        }
+        Ok(())
     }
 
     /// 只补齐 Silero VAD（约 1.8 MB），用于先验证断句而不下载整套识别模型。
@@ -576,6 +628,7 @@ mod tests {
             .chain(WHISPER_BASE_FILES)
             .chain(WHISPER_SMALL_FILES)
             .chain(SHARED_FILES)
+            .chain(DIARIZATION_FILES)
         {
             assert!(file.size() > 0, "{} 大小未知", file.relative_path);
             assert!(

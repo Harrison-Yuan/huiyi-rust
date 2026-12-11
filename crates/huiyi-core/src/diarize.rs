@@ -12,6 +12,10 @@ use sherpa_onnx::{SpeakerEmbeddingExtractor, SpeakerEmbeddingExtractorConfig};
 pub const DEFAULT_THRESHOLD: f32 = 0.62;
 /// 太短的句子声纹不可靠，直接不参与分人。
 pub const MIN_SECONDS: f32 = 0.8;
+/// 一句里换人的判据：相邻窗口的声纹相似度低于它，就当作换了个人。
+pub const CHANGE_THRESHOLD: f32 = 0.45;
+/// 换人点两侧至少要有这么多秒，避免把同一句话切碎。
+pub const CHANGE_MIN_SECONDS: f32 = 1.2;
 
 /// 声纹提取器；创建一次，多次复用。
 pub struct Voiceprints {
@@ -51,6 +55,86 @@ impl Voiceprints {
         normalize(&mut embedding);
         Some(embedding)
     }
+
+    /// 在一段连续语音里找换人点，返回切分处的样本下标。
+    ///
+    /// VAD 只看停顿，两个人接着说话不带停顿时会并成一句；这里在句内扫一遍切点，
+    /// 比较切点左右各一段的声纹，最不像的位置如果低于下限，就在那里切开，
+    /// 让两边各自识别、各自分人。
+    pub fn find_change(&self, samples: &[f32]) -> Option<usize> {
+        let scores = self.change_scores(samples)?;
+        pick_change(&scores, CHANGE_THRESHOLD)
+    }
+
+    /// 一句里可能有好几次换人（A、B、A 连着说），切开后两边再各找一次。
+    pub fn find_changes(&self, samples: &[f32]) -> Vec<usize> {
+        let mut cuts = Vec::new();
+        self.collect_changes(samples, 0, &mut cuts);
+        cuts.sort_unstable();
+        cuts
+    }
+
+    fn collect_changes(&self, samples: &[f32], offset: usize, cuts: &mut Vec<usize>) {
+        let Some(local) = self.find_change(samples) else {
+            return;
+        };
+        if local == 0 || local >= samples.len() {
+            return;
+        }
+        cuts.push(offset + local);
+        self.collect_changes(&samples[..local], offset, cuts);
+        self.collect_changes(&samples[local..], offset + local, cuts);
+    }
+
+    fn change_scores(&self, samples: &[f32]) -> Option<Vec<(usize, f32)>> {
+        let rate = SAMPLE_RATE as usize;
+        let window = (0.8 * rate as f32) as usize;
+        let min_side = (CHANGE_MIN_SECONDS * rate as f32) as usize;
+        if samples.len() < window * 2 || samples.len() < min_side * 2 {
+            return None;
+        }
+        let span = samples.len() - window * 2;
+        let mut hop = (0.2 * rate as f32) as usize;
+        // 最多扫约 60 个切点，长句别为一句花太多时间。
+        if span / hop > 60 {
+            hop = span / 60 + 1;
+        }
+        let mut scores: Vec<(usize, f32)> = Vec::new();
+        let mut at = window.max(min_side);
+        while at + window <= samples.len() && samples.len() - at >= min_side {
+            let left = self.embed(&samples[at - window..at]);
+            let right = self.embed(&samples[at..at + window]);
+            if let (Some(left), Some(right)) = (left, right) {
+                scores.push((at, cosine(&left, &right)));
+            }
+            at += hop;
+        }
+        Some(scores)
+    }
+}
+
+/// 切点要同时满足两条：够低，且明显低于这句里的中位相似度。
+/// 同一个人换内容时相似度也会抖到 0.35 上下，只有真的换了人才会掉到一半以下。
+fn pick_change(scores: &[(usize, f32)], threshold: f32) -> Option<usize> {
+    if scores.is_empty() {
+        return None;
+    }
+    let mut values: Vec<f32> = scores.iter().map(|(_, score)| *score).collect();
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let median = values[values.len() / 2];
+    let (mut index, (_, low)) = scores
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1 .1.partial_cmp(&b.1 .1).unwrap_or(std::cmp::Ordering::Equal))?;
+    let low = *low;
+    if !(low < threshold && low < median * 0.55) {
+        return None;
+    }
+    // 低谷是一段而不是一个点；取最早的那头，晚切会吃掉下一个人开口的第一个字。
+    while index > 0 && scores[index - 1].1 < low * 1.6 {
+        index -= 1;
+    }
+    Some(scores[index].0)
 }
 
 fn normalize(vector: &mut [f32]) {
@@ -155,5 +239,29 @@ mod tests {
         let mut tagger = Tagger::new(0.95);
         assert_eq!(tagger.assign(&[1.0, 0.0]), 0);
         assert_eq!(tagger.assign(&[0.6, 0.8]), 1);
+    }
+
+    #[test]
+    fn change_point_must_stand_out_from_the_rest() {
+        let scores = [(1_000, 0.8), (2_000, 0.3), (3_000, 0.55)];
+        assert_eq!(pick_change(&scores, 0.45), Some(2_000));
+        // 同一个人换内容也会抖到 0.36，但没低到中位数的一半，不切。
+        let scores = [(1_000, 0.6), (2_000, 0.36), (3_000, 0.62)];
+        assert_eq!(pick_change(&scores, 0.45), None);
+        // 同一句话里起伏再大也不切。
+        let scores = [(1_000, 0.8), (2_000, 0.62)];
+        assert_eq!(pick_change(&scores, 0.45), None);
+        // 不同的人连在一起时低谷是一段；取最早那头，晚切会吃掉下一个人的开头。
+        let scores = [
+            (1_000, 0.6),
+            (2_000, 0.16),
+            (3_000, 0.12),
+            (4_000, 0.17),
+            (5_000, 0.6),
+            (6_000, 0.58),
+            (7_000, 0.62),
+        ];
+        assert_eq!(pick_change(&scores, 0.45), Some(2_000));
+        assert_eq!(pick_change(&[], 0.45), None);
     }
 }

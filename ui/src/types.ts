@@ -265,6 +265,12 @@ export interface NotesReadyPayload {
   sessionId: string;
 }
 
+/** 会后整场重新分人完成。 */
+export interface RediarizedPayload {
+  sessionId: string;
+  speakers: number;
+}
+
 /** 识别模型在本机的状态。 */
 export interface ModelFileStatus {
   id: string;

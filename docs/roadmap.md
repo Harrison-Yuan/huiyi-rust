@@ -380,7 +380,7 @@ UI 参考（只参考交互与信息结构）：
 - [x] 声纹（`huiyi-core::diarize`）
   - [x] CAM++ embeddings（`Voiceprints`，太短（<0.8s）不出声纹）
   - [x] 会中按声音分人（余弦相似度在线聚类，阈值 0.62，质心滑动平均）
-  - [ ] 会后整场重新分人（未移植：`Rediarizer.cs` 没有对应实现）
+  - [x] 会后整场重新分人（`huiyi-core::rediarize`：pyannote 3.0 分段 + CAM++ 全剧聚类；会议结束、保留录音时后台自动重算）
   - [ ] 跨会议声纹库（未移植：同步侧已预留元数据接入点）
 - [x] 发言人命名（`huiyi-core::speakers`）
   - [x] 用户改名（会议详情里按声音改，写回 `voiceNames`）
@@ -421,6 +421,13 @@ UI 参考（只参考交互与信息结构）：
 - 声纹分人（余弦聚类）、词库替换与改动明细、待办聚合/勾选/`.ics` 导出均有单测。
 - 90 个 core 单测通过（M6 新增：模板、发言人编号与显示模式、分组归档、搜索、标星、改名、声纹聚类、词库替换、待办中心）。
 - `cargo check --workspace`、`npm --prefix ui run build` 通过。
+
+验证记录（2026-12-11）：
+
+- 会后整场重新分人：新增 `rediarize`（pyannote 3.0 分段 + CAM++ 全剧聚类），方向与在线编号一致时沿用，没对上的给新编号；两人连着说被 VAD 并成一句的，按换人点切开重识别，切出来的句子补翻译。在线链路同时补了句内换人切分（`find_changes`：切点左右各 0.8 秒声纹相似度低于 0.45 且低于本句中位数的 0.55 倍才切）。
+- 真实 TTS 样本（`ab.wav`，Tingting / Reed 两位说话人各 3 句、两人之间没有停顿）实测：在线把 3 句并成 1 句的地方切成 6 句，声纹 `0/1` 正确，第二段开口的「我这边」不再丢；`huiyi-cli rediarize` 对同一场录音重跑，同样切成 6 句、`voice=0/1` 正确。
+- App 在开启「保留录音」且开着声纹分人时，会议结束自动在后台重算，完成推 `rediarized` 事件刷新详情；整场分人与纪要串行写 `session.json`，互不覆盖。10 分钟录音整场重分人 107.6 秒（debug，约 5.6 倍实时）。
+- `cargo test --workspace`（183 + 3 + 13）、clippy（改动文件无告警）、`npm --prefix ui run build`、`cargo tauri build --debug --bundles app` 通过；`.app` 启动、单实例、`quit` 后进程归零已确认。App 内自动重分人需实机跑一场开会 + 保留录音确认。
 
 参考：`Speakers.cs`、`Rediarizer.cs`、`Glossary.cs`、`HeardText.cs`、`NoteTemplates.cs`、`SessionSearch.cs`、`SessionOrganization.cs`、`TodoCenter.cs`。
 
@@ -642,7 +649,7 @@ UI 参考（只参考交互与信息结构）：
 - 新增仓库根 `AGENTS.md`：把硬规则落到仓库内 —— Keychain、AI 请求不带 `max_tokens` 且按平台关思考、只朗读成功译文、不打包模型与虚拟声卡、悬浮窗不抢焦点且默认防截屏、`huiyi-core` 无界面、音频不过 IPC、`session.json` 兼容、日志脱敏；另附结构、命令、验证清单与提交约定（主题中文）。
 - 参考实现映射逐条核对：改成「仓库实际文件」的写法，修正 4 条失效路径（`mic_routing.rs`→`routing.rs`、`meeting_apps.rs`→`apps.rs`、`media.rs`→`import.rs`、`audio_archive.rs`→`record.rs`），删掉不存在的 `translate/machine.rs`、`text/`、`voice/`、`video/`，补 `src-tauri` 与四个主要窗口的对应关系；并列出 C# 有而 Rust 没有的 9 个文件（`RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend`），避免以后误以为已移植。
 - 本轮为纯文档改动，未动代码；改完重跑 `cargo test -p huiyi-core`（167 + 3）与 `cargo test -p huiyi-platform --lib`（13）确认仓库状态干净。
-- 遗留项核查（2026-12-11）：逐个 milestone 对代码确认没勾的条目，分三类处理 —— ①实现方式与计划不同、实际已完成的补勾（`AudioSource` trait / `SwitchableSource` 改为具体类型与 `Resampler`；原文译文对照；M3 golden fixture 由 M10 覆盖；15 个模板与自定义模板；`.ics`；M7 同声传译整体）；②确实没做的保留 `[ ]` 并在行内写明原因与现状（设备插拔重开、AI 并发门与错误分类、实时纪要节流、超长会议分块、会中纪要标签、播放暂停/进度条、m4a 预解码、取消导入、视频链接、`.docx`、会后重分人、跨会议声纹库、AI 猜名、拼音/繁简/AI 二次确认）；③需要外部条件的单独归类（签名公证、1 小时长跑）。核查结论汇总到文末「尚未完成」一节，roadmap 现在与代码状态一致。
+- 遗留项核查（2026-12-11）：逐个 milestone 对代码确认没勾的条目，分三类处理 —— ①实现方式与计划不同、实际已完成的补勾（`AudioSource` trait / `SwitchableSource` 改为具体类型与 `Resampler`；原文译文对照；M3 golden fixture 由 M10 覆盖；15 个模板与自定义模板；`.ics`；M7 同声传译整体）；②确实没做的保留 `[ ]` 并在行内写明原因与现状（设备插拔重开、AI 并发门与错误分类、实时纪要节流、超长会议分块、会中纪要标签、播放暂停/进度条、m4a 预解码、取消导入、视频链接、`.docx`、跨会议声纹库、AI 猜名、拼音/繁简/AI 二次确认）；③需要外部条件的单独归类（签名公证、1 小时长跑）。核查结论汇总到文末「尚未完成」一节，roadmap 现在与代码状态一致。
 
 ---
 
@@ -651,7 +658,7 @@ UI 参考（只参考交互与信息结构）：
 功能缺口（参考实现有、这里没做）：
 
 - 视频链接导入、Word `.docx` 导出（M5）
-- 会后整场重分人、跨会议声纹库、AI 猜名、词库拼音/繁简匹配与 AI 二次确认（M6）
+- 跨会议声纹库、AI 猜名、词库拼音/繁简匹配与 AI 二次确认（M6）
 - C# 的 `RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend` 未移植
 
 需要外部条件：

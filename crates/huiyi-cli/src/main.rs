@@ -46,6 +46,7 @@ fn run(args: &[String]) -> Result<(), String> {
         "translate" => cmd_translate(&args[1..]),
         "import" => cmd_import(&args[1..]),
         "export" => cmd_export(&args[1..]),
+        "rediarize" | "diarize" => cmd_rediarize(&args[1..]),
         "say" | "tts" => cmd_say(&args[1..]),
         "voices" => cmd_voices(),
         "interpret" => cmd_interpret(&args[1..]),
@@ -83,6 +84,8 @@ fn print_usage() {
       导入音频/视频（mp3、mp4、m4a…），离线识别成一场会议记录
   huiyi-cli export <id> [--format md|txt|srt|srt-source|vtt] [--out <path>]
       导出会议记录；默认写到「下载」文件夹
+  huiyi-cli rediarize <id> [--model <id>] [--threads <n>] [--official] [--no-download]
+      整场重新分人：重标发言人，并把两个人连着说的句子切开重新识别（要本地录音）
   huiyi-cli translate <text> [--source <code>] [--target <code>] [--engine <id>]
       用免费机器翻译翻译一段文字；engine 为 auto 或 transmart/volcengine/google/yandex/bing
   huiyi-cli say <text> [--voice <name>] [--out <path>]
@@ -644,6 +647,62 @@ fn default_export_path(session: &huiyi_core::session::Session, format: ExportFor
         export::safe_file_name(&session.display_title()),
         format.extension()
     ))
+}
+
+/// 会后整场重新分人：pyannote 分段 + 声纹聚类重标发言人，两人连着说的句子切开重识别。
+fn cmd_rediarize(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+    let id = options
+        .positional
+        .first()
+        .ok_or("需要给出会议 id（Sessions 下的文件夹名）")?;
+    let store = ModelStore::from_paths();
+    if !store.is_diarization_ready() {
+        if options.no_download {
+            return Err("整场分人模型尚未下载；去掉 --no-download 或运行 huiyi-cli models".into());
+        }
+        eprintln!("正在下载整场分人模型（约 5.7 MB）……");
+        store
+            .ensure_diarization(!options.official, &mut progress_printer())
+            .map_err(|error| error.to_string())?;
+        eprintln!();
+    }
+    let sessions = SessionStore::open(paths::paths().sessions()).map_err(|error| error.to_string())?;
+    let mut session = sessions
+        .get(id)
+        .cloned()
+        .ok_or_else(|| format!("找不到会议：{id}"))?;
+    let folder = paths::paths().session_folder(id);
+    let audio = huiyi_core::record::find_audio(&folder)
+        .ok_or_else(|| "这场会议没有本地录音，无法整场重新分人".to_string())?;
+    let cache = paths::paths().local.join("cache").join("audio");
+    let (samples, rate) =
+        huiyi_core::record::audio_pcm(&audio, &cache).map_err(|error| error.to_string())?;
+    if rate != SAMPLE_RATE {
+        return Err(format!("录音采样率是 {rate} Hz，不是 16 kHz"));
+    }
+    ensure_models(&store, &options)?;
+    let recognizer = Recognizer::create(&store, options.model, options.threads, None)
+        .map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    let mut recognize = |pcm: &[f32]| {
+        let recognized = recognizer.recognize(pcm);
+        (recognized.text, recognized.lang)
+    };
+    let (lines, report) = huiyi_core::rediarize::run(&store, &samples, &session.lines, &mut recognize)
+        .map_err(|error| error.to_string())?;
+    session.lines = lines;
+    sessions
+        .save(&session)
+        .map_err(|error| error.to_string())?;
+    println!(
+        "整场重新分人完成：{} 个声音，改号 {} 句，换人切开 {} 句（{:.1} 秒）",
+        report.speakers,
+        report.changed,
+        report.split,
+        started.elapsed().as_secs_f64()
+    );
+    Ok(())
 }
 
 fn cmd_translate(args: &[String]) -> Result<(), String> {

@@ -20,6 +20,7 @@ pub mod pairing;
 pub mod paths;
 pub mod providers;
 pub mod record;
+pub mod rediarize;
 pub mod routing;
 pub mod session;
 pub mod settings;

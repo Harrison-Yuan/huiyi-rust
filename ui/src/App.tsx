@@ -27,6 +27,7 @@ import type {
   NotesReadyPayload,
   PartialLine,
   ProviderPreset,
+  RediarizedPayload,
   Session,
   SessionGroup,
   SessionSummary,
@@ -346,6 +347,26 @@ export function App() {
           })
           .catch(() => {});
         setMessage("会议纪要已生成");
+      }),
+    );
+    add(
+      listen<RediarizedPayload>("rediarized", (event) => {
+        const sessionId = event.payload.sessionId;
+        api
+          .refreshSessions()
+          .then(setSessions)
+          .catch(() => {});
+        api
+          .getSession(sessionId)
+          .then((latest) => {
+            if (latest) {
+              setSession((previous) =>
+                previous && previous.id === sessionId ? latest : previous,
+              );
+            }
+          })
+          .catch(() => {});
+        setMessage(`整场重新分人完成：${event.payload.speakers} 个声音`);
       }),
     );
 
