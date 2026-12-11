@@ -7,7 +7,8 @@ on:
 
 jobs:
   macos:
-    runs-on: macos-14
+    # macos-14/macos-latest 解析到 arm64 镜像，账户当前不支持（job 0 秒即取消）；用 Intel 的 macos-13。
+    runs-on: macos-13
     permissions:
       contents: write
     steps:
