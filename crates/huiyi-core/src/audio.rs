@@ -285,4 +285,44 @@ mod tests {
         let second = resampler.process(&vec![0.5f32; 4800]);
         assert_eq!(first.len(), second.len());
     }
+
+    #[test]
+    fn non_integer_ratio_is_still_seamless_across_chunks() {
+        // 44.1 kHz → 16 kHz 是有理数近似（160/441），分块边界最容易露出接缝。
+        let input = sine(44_100, 2.0, 300.0);
+        let mut whole = Resampler::new(44_100, 16_000);
+        let expected = whole.process(&input);
+
+        let mut chunked = Resampler::new(44_100, 16_000);
+        let mut actual = Vec::new();
+        // 故意用奇数长度分块，让每块的相位都不同。
+        for (index, chunk) in input.chunks(1001).enumerate() {
+            let produced = chunked.process(chunk);
+            // 每一块都不该一次吐出超过它自己时长对应的样本数太多。
+            assert!(
+                produced.len() as i64 <= (chunk.len() as i64 * 16 / 44 + 2),
+                "第 {index} 块吐出了 {} 个样本",
+                produced.len()
+            );
+            actual.extend(produced);
+        }
+        assert_eq!(actual.len(), expected.len());
+        for (index, (a, b)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert!((a - b).abs() < 1e-6, "第 {index} 个样本 {a} != {b}");
+        }
+    }
+
+    #[test]
+    fn dc_holds_steady_across_a_pause() {
+        // 暂停时音频管线不再送样本，恢复后重采样器的历史还在：
+        // 不管分几次送，直流电平都要稳在 0.25，不能出现台阶。
+        let mut resampler = Resampler::new(48_000, 16_000);
+        let mut output = resampler.process(&vec![0.25f32; 480]);
+        // 模拟暂停：内存里这批样本被丢弃，管线没有任何输入。
+        let _dropped = resampler.process(&[]);
+        output.extend(resampler.process(&vec![0.25f32; 480]));
+        for value in output.iter().skip(50) {
+            assert!((*value - 0.25).abs() < 1e-3, "暂停边界后电平跳变：{value}");
+        }
+    }
 }

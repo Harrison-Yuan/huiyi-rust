@@ -1,0 +1,102 @@
+{
+  "id": "20261208-143000-a1b2",
+  "title": "会议 12月8日 14:30",
+  "startedAt": "2026-12-08T06:30:00Z",
+  "endedAt": "2026-12-08T07:05:00Z",
+  "lines": [
+    {
+      "id": "8f2c1d4e7a90",
+      "t": 1.23,
+      "speaker": "them",
+      "src": "Let's start with the release plan.",
+      "dst": "我们先从发布计划开始。",
+      "srcLang": "en",
+      "dstLang": "zh-CN",
+      "voice": 0,
+      "end": 4.56
+    },
+    {
+      "id": "3b7e9c2d5f18",
+      "t": 5.01,
+      "speaker": "me",
+      "src": "灰度先发百分之五",
+      "dst": "Start with a 5% canary release.",
+      "srcLang": "zh-CN",
+      "dstLang": "en",
+      "voice": 1,
+      "end": 8.42,
+      "fixes": [{ "from": "灰色", "to": "灰度" }],
+      "starred": true
+    },
+    {
+      "id": "d41a6b8c3e57",
+      "t": 9.5,
+      "speaker": "them",
+      "src": "下周三之前完成",
+      "srcLang": "zh-CN",
+      "dstLang": "zh-CN",
+      "voice": 0,
+      "end": 11.0
+    }
+  ],
+  "hasAudio": true,
+  "notes": {
+    "title": "发布计划评审",
+    "summary": "确认灰度节奏与回滚方案。",
+    "topics": [
+      {
+        "start": 1.2,
+        "title": "灰度节奏",
+        "summary": "先 5%，观察两天。",
+        "points": ["5% 灰度", "两天后放量"],
+        "fishbone": {
+          "question": "为什么先小范围灰度？",
+          "branches": [
+            { "label": "风险", "detail": "问题影响面可控", "t": 3.4, "support": 2 }
+          ]
+        },
+        "pointTimes": [1.5, 7.25]
+      }
+    ],
+    "conclusions": [{ "text": "周三前完成灰度", "support": 3, "t": 30.0 }],
+    "todos": [
+      {
+        "text": "准备回滚脚本",
+        "owner": "小王",
+        "due": "2026-12-10",
+        "support": 1,
+        "t": 42.5,
+        "done": true
+      }
+    ],
+    "terms": [{ "name": "灰度", "note": "canary release", "heard": ["灰色"] }],
+    "sections": [
+      {
+        "key": "risk",
+        "title": "风险",
+        "style": "dot",
+        "items": [{ "text": "回滚脚本未演练", "support": 1 }]
+      }
+    ],
+    "templateId": "general",
+    "covered": 3,
+    "updatedAt": "2026-12-08T07:06:00Z",
+    "final": true
+  },
+  "renamed": true,
+  "templateId": "general",
+  "voiceNames": { "0": "李工", "1": "我" },
+  "voiceGuesses": { "0": { "name": "李工", "evidence": "开场自我介绍" } },
+  "speakerDisplay": "NameWithNumber",
+  "userNotes": "记得同步给 QA",
+  "voiceVectors": { "0": [0.125, -0.5, 0.75] },
+  "snapshots": [
+    {
+      "id": "1765176012345",
+      "t": 12.34,
+      "fileName": "snapshots/1765176012345.png",
+      "caption": "发布排期",
+      "createdAt": "2026-12-08T06:30:20Z"
+    }
+  ]
+}

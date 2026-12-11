@@ -7,9 +7,6 @@ fn main() {
         if std::path::Path::new(clt).is_dir() {
             println!("cargo:rustc-link-search=native={clt}");
         }
-        // 打包出的 .app 引用的是 /usr/lib/swift 绝对路径，但 `cargo tauri dev` 直接跑
-        // target/debug 里的可执行文件，那里是 @rpath/libswiftCore.dylib，不给 rpath 起不来。
-        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift");
     }
     tauri_build::build()
 }

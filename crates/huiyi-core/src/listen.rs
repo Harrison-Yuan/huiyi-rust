@@ -69,14 +69,47 @@ pub enum ListenEvent {
     Final(HeardLine),
 }
 
+/// 单路通道的时间轴：跳过（暂停、关闭麦克风）与送入 VAD 的样本数。
+///
+/// 暂停时只 `skip`、不产生片段；恢复后 `advance` 接着数。这样 VAD 给出的相对位置
+/// 换算出来始终是「从开始收听算起」的绝对秒数，暂停前后不会跳变。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Timeline {
+    skipped: i64,
+    fed: i64,
+}
+
+impl Timeline {
+    /// 跳过一批样本：只推进时间，不送进 VAD。
+    pub fn skip(&mut self, samples: usize) {
+        self.skipped += samples as i64;
+    }
+
+    /// 送入一批样本：推进时间并计数。
+    pub fn advance(&mut self, samples: usize) {
+        self.fed += samples as i64;
+    }
+
+    /// 已处理的总样本数（含跳过的）。
+    pub fn position(&self) -> i64 {
+        self.skipped + self.fed
+    }
+
+    /// 相对输入采样率的位置换算成秒；VAD 片段用它对齐绝对时间。
+    pub fn seconds(&self) -> f64 {
+        self.position() as f64 / SAMPLE_RATE as f64
+    }
+
+    pub fn skipped(&self) -> i64 {
+        self.skipped
+    }
+}
+
 /// 单路（麦克风或系统声音）的 VAD。
 pub struct ChannelListener {
     source: AudioSource,
     vad: Vad,
-    /// 因为通道关闭而跳过、没有送进 VAD 的样本数，用来保持时间轴对齐。
-    skipped: i64,
-    /// 送进 VAD 的样本数。
-    fed: i64,
+    timeline: Timeline,
 }
 
 impl ChannelListener {
@@ -84,8 +117,7 @@ impl ChannelListener {
         Ok(Self {
             source,
             vad: Vad::create(store, options)?,
-            skipped: 0,
-            fed: 0,
+            timeline: Timeline::default(),
         })
     }
 
@@ -95,7 +127,7 @@ impl ChannelListener {
 
     /// 已处理的样本数（含跳过的），用来算片段的绝对时间。
     pub fn position(&self) -> i64 {
-        self.skipped + self.fed
+        self.timeline.position()
     }
 
     pub fn detected(&self) -> bool {
@@ -104,14 +136,14 @@ impl ChannelListener {
 
     /// 送入一块 16 kHz 音频，返回这一块切好的片段。
     pub fn push(&mut self, samples: &[f32]) -> Vec<SpeechSegment> {
-        self.fed += samples.len() as i64;
+        self.timeline.advance(samples.len());
         self.vad.accept(samples);
         self.take()
     }
 
     /// 通道暂时关闭：只推进时间轴，不产生片段。
     pub fn skip(&mut self, samples: usize) {
-        self.skipped += samples as i64;
+        self.timeline.skip(samples);
     }
 
     /// 结束输入时把仍在说话的部分也交出来。
@@ -125,7 +157,7 @@ impl ChannelListener {
             .take_ready()
             .into_iter()
             .map(|(start, samples)| {
-                let start = (self.skipped + start.max(0)) as f64 / SAMPLE_RATE as f64;
+                let start = (self.timeline.skipped() + start.max(0)) as f64 / SAMPLE_RATE as f64;
                 let end = start + samples.len() as f64 / SAMPLE_RATE as f64;
                 SpeechSegment {
                     source: self.source,
@@ -508,5 +540,31 @@ mod tests {
         };
         assert_eq!(line.source, AudioSource::Mic);
         assert!((line.end - line.start - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn paused_samples_keep_the_timeline_moving() {
+        // 送 1 秒 → 暂停 2 秒（只在时间轴上跳过）→ 再送 1 秒。
+        let mut timeline = Timeline::default();
+        timeline.advance(16_000);
+        assert!((timeline.seconds() - 1.0).abs() < 1e-9);
+
+        timeline.skip(32_000);
+        assert!((timeline.seconds() - 3.0).abs() < 1e-9);
+        // 跳过不算「送进 VAD」，恢复后 VAD 自己的相对位置仍从 1 秒接着数。
+        assert_eq!(timeline.position(), 48_000);
+
+        timeline.advance(16_000);
+        assert!((timeline.seconds() - 4.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn skipping_does_not_shift_back_the_next_segment() {
+        // VAD 给出的片段相对位置加上「跳过的样本数」，才是绝对起点。
+        let mut timeline = Timeline::default();
+        timeline.skip(16_000);
+        // VAD 在恢复后 0.5 秒处切出一句，绝对起点应该是 1.5 秒。
+        let start = (timeline.skipped() + 8_000) as f64 / SAMPLE_RATE as f64;
+        assert!((start - 1.5).abs() < 1e-9);
     }
 }

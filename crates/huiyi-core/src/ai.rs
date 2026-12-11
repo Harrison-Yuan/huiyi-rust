@@ -232,4 +232,53 @@ mod tests {
         let text = r#"{"error":{"message":"invalid api key"}}"#;
         assert_eq!(short_error(text), "invalid api key");
     }
+
+    #[test]
+    fn every_preset_follows_the_request_rules() {
+        // 平台表是手写的，新增预设时最容易漏掉「不带 max_tokens / 关思考」。
+        for preset in crate::providers::PRESETS {
+            let body = chat_body(
+                "test-model",
+                json!([{ "role": "user", "content": "hi" }]),
+                preset,
+            );
+            assert!(
+                body.get("max_tokens").is_none(),
+                "{} 带上了 max_tokens",
+                preset.id
+            );
+            assert!(
+                body.get("max_completion_tokens").is_none(),
+                "{} 带上了 max_completion_tokens",
+                preset.id
+            );
+            assert_eq!(body["stream"], false, "{} 应该是非流式", preset.id);
+            assert_eq!(body["model"], "test-model", "{} 没带模型名", preset.id);
+            assert_eq!(body["messages"][0]["content"], "hi", "{} 丢了消息", preset.id);
+            match preset.thinking_off {
+                ThinkingOff::None => {
+                    assert!(body.get("thinking").is_none(), "{} 多带了 thinking", preset.id);
+                    assert!(
+                        body.get("enable_thinking").is_none(),
+                        "{} 多带了 enable_thinking",
+                        preset.id
+                    );
+                }
+                ThinkingOff::Thinking => {
+                    assert_eq!(
+                        body["thinking"]["type"], "disabled",
+                        "{} 没关思考",
+                        preset.id
+                    );
+                }
+                ThinkingOff::EnableThinking => {
+                    assert_eq!(
+                        body["enable_thinking"], false,
+                        "{} 没关思考",
+                        preset.id
+                    );
+                }
+            }
+        }
+    }
 }

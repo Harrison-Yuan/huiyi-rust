@@ -584,4 +584,36 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
     }
+
+    #[test]
+    fn a_local_file_needs_both_size_and_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(dir.path());
+        let file = &SENSE_VOICE_FILES[0];
+        let path = store.path_of(file.relative_path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+        // 空文件 + 校验标记：尺寸不对，不算就绪。
+        fs::write(&path, b"").unwrap();
+        write_marker(&path, file.versions[0].sha256).unwrap();
+        assert!(!store.file_ready(file));
+
+        // 补到正确尺寸（稀疏文件，不占磁盘）：这次算就绪。
+        let handle = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        handle.set_len(file.size()).unwrap();
+        drop(handle);
+        assert!(store.file_ready(file));
+
+        // 标记被删掉（例如用户手工拷贝），即便尺寸对也不信任。
+        fs::remove_file(sidecar(&path, ".ok")).unwrap();
+        assert!(!store.file_ready(file));
+
+        // 接受任意一个已登记版本：换回旧的声纹文件也不该重新下载。
+        let speaker = SHARED_FILES
+            .iter()
+            .find(|file| file.relative_path == SPEAKER_FILE)
+            .unwrap();
+        assert!(speaker.matches(speaker.versions[1].size, speaker.versions[1].sha256));
+        assert!(speaker.fits(speaker.versions[1].size));
+    }
 }

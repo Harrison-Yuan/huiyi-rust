@@ -548,8 +548,8 @@ UI 参考（只参考交互与信息结构）：
 - 麦克风占用 `huiyi-platform::mic_users`：自己声明 `AudioObjectGetPropertyData` FFI（`coreaudio-sys` 的绑定里没有 `prs#` / `id2p` 这些较新的 selector），读默认输入设备 `kAudioDevicePropertyDeviceIsRunningSomewhere`（scope Input）+ 对每个会议应用 pid 调 `kAudioHardwarePropertyTranslatePIDToProcessObject`；查询失败标 `unknown`，界面明说「无法判断」。这是推断而非事实：macOS 不公开「哪个进程在采集哪台设备」，Windows 侧对应的是 `MicUsers.cs` 读注册表 ConsentStore。
 - 接入：新增命令 `hotkey_status` / `open_privacy_settings` / `mic_usage`；设置页新增「全局快捷键与麦克风」卡片（当前按键方式、两项权限、引导步骤、两个跳转按钮、麦克风占用与重新检测）；主窗口的会议检测横幅在采集进行时显示「检测到「XX」正在使用麦克风」。
 - 修掉一个偶发单测：`pairing::wrong_pin_and_tampering_are_rejected` 之前改 base64 末位，末位带有被解码忽略的填充位，约 1/16 概率解出完全相同的字节、验签照样通过，于是随机失败。改成改中间某一位后连跑 5 次全绿（生产代码没问题，是测试写错）。
-- 顺带补 `crates/huiyi-platform/build.rs`：只装 Command Line Tools 的机器上，huiyi-platform 自己的测试可执行文件也链接不到 `libswiftCompatibility56.a`，加同样的 `-L` 搜索路径；跑单测还需要 `DYLD_FALLBACK_LIBRARY_PATH=/usr/lib/swift`，因为 Swift 运行时不在默认 rpath 上。
-- `src-tauri/build.rs` 加 `cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift`：打包出的 `.app` 引用的是 `/usr/lib/swift/libswiftCore.dylib` 绝对路径，能起来；但 `target/debug/huiyi-rust`（也就是 `cargo tauri dev` 直接跑的那个）里是 `@rpath/libswiftCore.dylib` 且一个 LC_RPATH 都没有，dyld 直接 `Library not loaded` 退出。补上 rpath 后 dev 可执行文件能正常启动。
+- 顺带补 `crates/huiyi-platform/build.rs`：只装 Command Line Tools 的机器上，huiyi-platform 自己的测试可执行文件也链接不到 `libswiftCompatibility56.a`，加同样的 `-L` 搜索路径（运行时 rpath 后来由仓库根 `.cargo/config.toml` 统一补上）。
+- `src-tauri/build.rs` 曾经加 `cargo:rustc-link-arg-bins=-Wl,-rpath,/usr/lib/swift`：打包出的 `.app` 引用的是 `/usr/lib/swift/libswiftCore.dylib` 绝对路径，能起来；但 `target/debug/huiyi-rust`（也就是 `cargo tauri dev` 直接跑的那个）里是 `@rpath/libswiftCore.dylib` 且一个 LC_RPATH 都没有，dyld 直接 `Library not loaded` 退出。后来仓库根 `.cargo/config.toml` 统一补了 rpath，这行重复的 link-arg 已删掉。
 - 本机实跑：`./target/debug/huiyi-rust` 启动后打印 `hotkey: Tap`（这台机器早先已给辅助功能授权，走的是 CGEventTap 主路径），进程稳定，`kill` 后正常退出；Carbon 兜底这条分支没被触发过，`RegisterEventHotKey` 的实际行为（含 keyUp 漏发的互转）待人工在未授权账号上验。
 - `mic_usage()` 本机返回 `capturing: false, users: [], unknown: false`：`unknown` 为假说明两次 `AudioObjectGetPropertyData` 都取到了有效数据（FFI 声明和 FourCC 是对的）；「有人正在采集」的正向 case 需要开着 Zoom / QuickTime 录屏再看一次设置页。
 
@@ -559,13 +559,13 @@ UI 参考（只参考交互与信息结构）：
 
 ## M10 质量与收尾（P2）
 
-- [ ] 测试
-  - [ ] `session.json` golden fixture
-  - [ ] 设置 round-trip
-  - [ ] 模型校验
-  - [ ] 重采样连续性
-  - [ ] 实时管线暂停/恢复
-  - [ ] AI 请求体规则
+- [x] 测试
+  - [x] `session.json` golden fixture（`crates/huiyi-core/tests/fixtures/session.json` + `tests/session_fixture.rs`：覆盖逐字稿、词库纠正、标星、纪要鱼骨图/小节、发言人名、声纹向量、截图；并断言「读进来 → 写回去」与原文件逐字段一致）
+  - [x] 设置 round-trip（默认值存盘读回 JSON 逐字段一致、二次落盘内容不变；改过的字段与 `extra` 未知字段都保留）
+  - [x] 模型校验（尺寸对但缺 `.ok` 标记不接受、补标记后接受、删标记后再次拒绝；旧的声纹文件版本继续接受）
+  - [x] 重采样连续性（44.1 kHz → 16 kHz 奇数分块与整段逐样本一致；暂停前后直流电平不跳变）
+  - [x] 实时管线暂停/恢复（抽出 `listen::Timeline`：跳过样本只推进绝对时间轴，恢复后片段起点不倒退）
+  - [x] AI 请求体规则（`chat_body`：不带 `max_tokens` / `max_completion_tokens`、`stream: false`、模型与消息原样透传；遍历 `providers::PRESETS` 校验每个平台的关思考方式 —— `thinking.type = disabled` 或 `enable_thinking = false`，不需要关的不能多带字段）
 - [ ] 性能
   - [ ] 1 小时会议内存/CPU
   - [ ] 音频不经过 WebView IPC
@@ -580,6 +580,17 @@ UI 参考（只参考交互与信息结构）：
   - [ ] `docs/roadmap.md` 更新
   - [ ] AGENTS.md（Rust 版硬规则）
   - [ ] 参考实现映射
+
+验证记录（2026-12-11）：
+
+- golden fixture 用一份「各字段都填满」的 Cicada `session.json`（`tests/fixtures/session.json`），`tests/session_fixture.rs` 把它写进临时会议库，经 `SessionStore::open` 读回后逐项断言：三条逐字稿的 `dst`/`voice`/`end`/`fixes`/`starred`、纪要的鱼骨图与模板小节、`voiceNames`/`voiceGuesses`/`userNotes`/`voiceVectors`、`snapshots`，以及 `durationSeconds = 2100`；再做一次 `save` → 重开 → `serde_json::to_value` 与原文比较，任何字段名或可选字段处理错了都会失败。
+- 设置 round-trip：默认值 `to_value` 前后一致（漏字段/改名即失败），两次落盘字节相同（没有隐藏的随机字段）；`extra` 里的未知字段与手改字段都保留。
+- 模型校验：用稀疏文件（`set_len`）造出与清单一致的尺寸，验证「只有尺寸 + `.ok` 标记同时满足才算就绪」，删掉标记就重新判定为未就绪；`ModelFile::fits/matches` 也覆盖了多版本（声纹文件的新旧两种尺寸都接受）。
+- 重采样：44.1 kHz → 16 kHz 是 160/441 的有理数近似，新增「1001 样本一段」的奇数分块测试，输出与整段一次处理逐样本一致（1e-6 内），且每块产出量不会异常膨胀；另加暂停场景（中间送空块）验证直流电平不出现台阶。
+- 暂停/恢复：原实现把 `skipped`/`fed` 两个裸字段放在 `ChannelListener` 里，无法脱离模型测试；抽成 `listen::Timeline` 后不依赖 VAD，直接验证「送 1 秒 → 跳过 2 秒 → 再送 1 秒」时绝对时间从 1 到 3 再到 4，且跳过不会让下一句的起点倒退。`MeetingController` 在暂停时不进 `push` 的早退分支仍需整机跑一次确认（要加载识别模型）。
+- AI 请求体：遍历 15 个预设，确认没有 `max_tokens`/`max_completion_tokens`、`stream` 恒为 false、`model` 与 `messages` 原样透传，并按 `ThinkingOff` 校验关思考字段的写法。
+- 本轮全量：`cargo test -p huiyi-core` 167 项 + `session_fixture` 3 项连跑两次全绿；`cargo clippy -p huiyi-core --all-targets` 无告警；`cargo test -p huiyi-platform --lib` 11 项通过。
+- 仓库新增 `.cargo/config.toml`（`-Wl,-rpath,/usr/lib/swift`）后，`huiyi-platform` 单测不再需要 `DYLD_FALLBACK_LIBRARY_PATH`；`src-tauri/build.rs` 里重复的 `link-arg` 已删掉，只保留 CLT 的 Swift 静态库搜索路径，二进制里现在只有一条 `/usr/lib/swift` rpath。
 
 ---
 

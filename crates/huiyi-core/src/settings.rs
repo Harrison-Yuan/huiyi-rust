@@ -310,4 +310,61 @@ mod tests {
         assert_eq!(loaded.target, "ja");
         assert!(loaded.translation_on);
     }
+
+    #[test]
+    fn every_default_field_survives_a_disk_round_trip() {
+        // 先算一遍两份默认值的指纹，再走「存盘 → 读回」，任何字段被漏掉都会不一样。
+        let defaults = AppSettings::default();
+        let before = serde_json::to_value(&defaults).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        defaults.save(&path).unwrap();
+        let reloaded = AppSettings::load(&path);
+        let after = serde_json::to_value(&reloaded).unwrap();
+        assert_eq!(before, after, "存盘读回后有字段丢失或改了名");
+
+        // 再存一次：两次落盘内容一致，说明没有随机字段（例如每次新建 id）。
+        let first = std::fs::read_to_string(&path).unwrap();
+        reloaded.save(&path).unwrap();
+        assert_eq!(first, std::fs::read_to_string(&path).unwrap());
+    }
+
+    #[test]
+    fn edited_fields_are_written_and_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let provider = AiProvider {
+            id: "p1".into(),
+            preset: "deepseek".into(),
+            name: "DeepSeek".into(),
+            base_url: "https://api.deepseek.com/v1".into(),
+            model: "deepseek-chat".into(),
+        };
+        let settings = AppSettings {
+            providers: vec![provider],
+            active_provider_id: Some("p1".into()),
+            target: "en".into(),
+            display: DisplayMode::Subtitles,
+            speaker_display: SpeakerDisplayMode::NameWithNumber,
+            subtitle_font_size: 28.0,
+            overlay_opacity: 0.75,
+            hide_from_captures: true,
+            launch_at_login: true,
+            use_remote_asr: true,
+            keep_audio: true,
+            ..AppSettings::default()
+        };
+        settings.save(&path).unwrap();
+        let loaded = AppSettings::load(&path);
+        assert_eq!(loaded.active_provider().map(|item| item.id.as_str()), Some("p1"));
+        assert_eq!(loaded.display, DisplayMode::Subtitles);
+        assert_eq!(loaded.speaker_display, SpeakerDisplayMode::NameWithNumber);
+        assert_eq!(loaded.subtitle_font_size, 28.0);
+        assert_eq!(loaded.overlay_opacity, 0.75);
+        assert!(loaded.hide_from_captures);
+        assert!(loaded.launch_at_login);
+        assert!(loaded.use_remote_asr);
+        assert!(loaded.keep_audio);
+    }
 }
