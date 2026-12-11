@@ -289,7 +289,7 @@ UI 参考（只参考交互与信息结构）：
   - [x] 同步 `chat`（翻译与纪要用），内容放 system message
   - [x] 永不发送 `max_tokens`，按预设关闭 thinking
   - [x] 未配置时直接判为不可用，不发起请求
-  - [ ] 优先级门、平台间隔（并发限流）（平台间隔已在机翻侧实现：失败后退避 15 秒起翻倍；AI 侧只有超时，没有并发/间隔控制，草稿与整句共用一条队列、无优先级）
+  - [x] 优先级门、平台间隔（并发限流）（`ai::Gate`：同传 > 整句翻译 > 纪要，最多 3 个在飞，起点按平台间隔排开 —— 百灵 0.6 秒、其余 0.25 秒；`Priority` 由 `Kind` 映射，同传 10 秒超时。翻译队列同时改成整句优先、草稿只留最新一条，整句进来时把排着的草稿丢掉并补一条「跳过」结果，避免草稿挡住写回逐字稿，也少发一次注定过时的请求）
   - [x] 错误分类：key、网络、限流、模型（`ai::friendly_error`：401/403 提示密钥或权限、404 提示地址或模型名、408 提示超时、429 提示限流或额度、5xx 提示服务端不可用，并附平台 message；单测覆盖 7 种状态）
 - [x] `huiyi-core::notes`
   - [x] 内置纪要模板的 prompt（`templates::builtin` 共 15 个）
@@ -319,6 +319,7 @@ UI 参考（只参考交互与信息结构）：
 - 47 个 Rust 单元测试通过（M4 新增 8 个：语言判断、译文脚本检查、语言码映射、无网络翻译、纪要与模板解析）。
 - 错误分类（2026-12-11）：HTTP 失败统一走 `ai::friendly_error`，401/403、404、408、429、5xx 各给人话提示，平台 message 截断 200 字附后；新增单测 `friendly_error_says_what_to_fix`。真实 key 下的错误提示仍待人工点一次。
 - 实时纪要（2026-12-11）：`notes::update_live` 把新逐字稿并入上一版；`spawn_live_notes` 在会议锁之外调用 AI，约 45 秒一版、失败退避，结果写回控制器内存并随定时保存落盘，同时 emit `notes-live`。实时面板新增「纪要」标签；设置页补「会中实时整理纪要」开关。新增单测 `split_lines_keeps_chunks_under_the_budget`、`live_prompt_carries_the_previous_notes_and_new_lines`。`cargo test --workspace`（170 + 3 + 13）、clippy、UI 构建、`.app` 打包与启动/单实例/退出均通过；真实 AI key 下的滚动纪要与超长会议合并仍需人工跑一场。
+- AI 请求门（2026-12-11）：`ai::Gate` 按 `Priority`（Speak < Translate < Notes）排队，最多 3 个在飞，起点间隔取预设的 `spacing_ms`（百灵 600、其余 250）；`Priority` 由翻译用途 `Kind` 映射（同传 10 秒超时，整句 6 秒，草稿 4 秒），设置页的连通性检查与模型列表不走门。翻译队列改为 `Pending`：整句先翻、草稿只留最新一条，整句进来时丢掉的草稿补一条空结果，会议控制器的「草稿在飞」标记照常释放。新增单测 `most_urgent_goes_first_same_priority_by_arrival`、`gate_spaces_request_starts`、`gate_holds_a_fourth_request_until_a_slot_frees`、`presets_space_requests_by_platform`、`lines_go_before_drafts_and_only_the_newest_draft_stays`。`cargo test --workspace`（178 + 3 + 13 + 1）、clippy、UI 构建、`.app` 实机启动与退出通过；真实 AI key 下的优先级抢占（同传插队）仍待人工跑一场。
 
 参考：`Translator.cs`、`MachineTranslators.cs`、`Notes.cs`、`NoteTemplates.cs`。
 
@@ -602,8 +603,9 @@ UI 参考（只参考交互与信息结构）：
   - [x] 音频不经过 WebView IPC（核对代码路径：`consume_frame` 把 `AudioFrame` 留在 Rust 里送 `MeetingController`，跨 IPC 的只有 `mic-event` / `system-audio-event` 的 `level` 与逐字稿文本事件）
   - [x] 识别线程与 UI 隔离（采集回调线程只做 VAD 与投递，识别在 `huiyi-listen` 工作线程，翻译在 `TranslationWorker` 线程，界面只收事件）
 - [x] 权限引导
-  - [x] 麦克风（`permissions::media_permissions`：`AVCaptureDevice.authorizationStatusForMediaType:` 只查询不弹框；设置页「隐私权限」卡片给状态、引导与跳转按钮）
+  - [x] 麦克风（`permissions::media_permissions`：`AVCaptureDevice.authorizationStatusForMediaType:` 只查询不弹框；设置页「隐私权限」卡片给状态、引导与跳转按钮，另有「请求麦克风授权」—— 开一次采集流让系统把会译加进麦克风白名单）
   - [x] 屏幕与系统录音（`CGPreflightScreenCaptureAccess` 查询 + `CGRequestScreenCaptureAccess` 请求授权；未授权时提示「只能录麦克风，听不到电脑声音」）
+  - [x] 冷启动不抢弹麦克风授权（`routing::devices` / `default_input_name` / `mic_usage` 在未授权时直接返回空或「不知道」，不碰 CoreAudio 输入设备；主界面先读设置、引导没走完不枚举设备；麦克风值班线程只在采集开着时才看设备）
   - [x] Input Monitoring（M9 已做：`permissions` 预检 + 设置页「全局快捷键与麦克风」卡片的引导与跳转）
   - [x] 管理员安装 BlackHole（设置页「虚拟麦克风」卡片：未安装时给出下载 → 安装（要管理员密码）→ 重新检测 → 切换默认输入的四步引导）
 - [x] 识别模型下载
@@ -634,6 +636,7 @@ UI 参考（只参考交互与信息结构）：
 - 设置页新增「隐私权限」卡片（麦克风/屏幕录制状态、引导列表、请求屏幕录制授权、两个跳转按钮、重新检测），虚拟麦克风卡片在未安装 BlackHole 时补了四步安装引导（下载 → 安装要管理员密码 → 重新检测 → 切换默认输入）。
 - 性能两项按代码路径核对完成：音频帧（`AudioFrame.samples`）只在 Rust 内从 `MicMonitor`/`SystemAudioMonitor` 进 `consume_frame` → `MeetingController::push`，跨 IPC 的事件只带 `level` 或文本；识别与翻译都在独立线程。
 - 核心链路实测（2026-12-11）：本机已备齐 SenseVoice（228 MB）与 CAM++（27 MB）。用系统 TTS 合成两段不同音色的中文（Tingting / Reed），拼成 31.6 秒、1 小时两份 16 kHz WAV，跑 `huiyi-cli meeting --speaker-voices`：31.6 秒那份断 3 句、分出 2 个声纹，`session.json`/Markdown/双语 SRT 导出正常，免费翻译 0.4 秒返回；1 小时那份 362 句、269.6 秒、CPU 964 秒（约 3.6 核）、峰值内存 907 MB。两个已知现象：VAD 把首两段不同音色的连续讲话并成一句（声纹只在整句上算，与 C# 语义一致）；在线短会的末位说话人只有一句时按「对方」显示，不满 2 句不给编号。
+- 冷启动授权（2026-12-11）：实测发现两件事 —— ①未授权时枚举输入设备会让 CoreAudio 抢先弹麦克风授权框，`audioDevices` 又被 `Promise.all` 等着，主界面一直白屏；②旧的麦克风值班线程没开会也在每 3 秒查设备。现在 `routing::devices` / `default_input_name` / `mic_usage` 在未授权时直接返回空或「不知道」，主界面先读设置、`onboardingDone` 为 false 不取设备，值班线程只在采集开着时才查；引导与设置页各加「请求麦克风授权」（开一次采集流让系统把会译加进白名单）。实机确认：授权已有时冷启动不弹框、主界面正常渲染，引导页三步与按钮正常，`quit` 后进程归零。
 - 本轮验证：`cargo test -p huiyi-platform --lib` 13 项通过（新增 media guidance/probe 两项）、`cargo check -p huiyi-rust` 通过、`npm --prefix ui run build` 通过；新增命令 `media_permissions` / `request_screen_permission` 已注册。
 - 文档（2026-12-11）：README 的功能列表改成十组表格，补「数据与旧版互通」（`session.json` 与 Cicada 兼容、设置保留未知字段、密钥只进 Keychain）与「已知限制」（未移植的远程识别/视频下载/会议问答，以及需要人工确认的防截屏、Carbon 兜底、开机启动、签名公证）。
 - 新增仓库根 `AGENTS.md`：把硬规则落到仓库内 —— Keychain、AI 请求不带 `max_tokens` 且按平台关思考、只朗读成功译文、不打包模型与虚拟声卡、悬浮窗不抢焦点且默认防截屏、`huiyi-core` 无界面、音频不过 IPC、`session.json` 兼容、日志脱敏；另附结构、命令、验证清单与提交约定（主题中文）。
@@ -647,7 +650,6 @@ UI 参考（只参考交互与信息结构）：
 
 功能缺口（参考实现有、这里没做）：
 
-- AI 侧并发/优先级门（M4）
 - 视频链接导入、Word `.docx` 导出（M5）
 - 会后整场重分人、跨会议声纹库、AI 猜名、词库拼音/繁简匹配与 AI 二次确认（M6）
 - C# 的 `RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend` 未移植

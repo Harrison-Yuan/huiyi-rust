@@ -163,6 +163,15 @@ mod imp {
 
 #[cfg(target_os = "macos")]
 pub fn mic_usage() -> MicUsage {
+    // 没授权时读默认输入也会把系统授权框弹出来：让首次启动引导先问，
+    // 这里如实报「不知道」，而不是替用户触发一次授权。
+    if crate::permissions::microphone_status() != "authorized" {
+        return MicUsage {
+            capturing: false,
+            users: Vec::new(),
+            unknown: true,
+        };
+    }
     let Some(device) = imp::default_input_device() else {
         return MicUsage {
             capturing: false,

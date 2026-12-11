@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { LiveView } from "./LiveView";
@@ -117,71 +117,77 @@ export function App() {
   >([]);
   const [snapshotBusy, setSnapshotBusy] = useState(false);
 
+  // 主界面要用的数据：会议、模板、设备、当前配置。引导没走完时先不取，
+  // 免得在用户还没授权时就去枚举麦克风。
+  const loadWorkspace = useCallback(async (nextSettings: AppSettings) => {
+    const [
+      nextInfo,
+      nextSessions,
+      nextPresets,
+      nextMeeting,
+      nextTemplates,
+      nextGroups,
+      nextGlossary,
+      nextDevices,
+      nextMicInfo,
+    ] = await Promise.all([
+      api.appInfo(),
+      api.listSessions(),
+      api.providerPresets(),
+      api.meetingStatus(),
+      api.listTemplates(),
+      api.listGroups(),
+      api.listGlossary(),
+      api.audioDevices(),
+      api.virtualMicInfo(),
+    ]);
+    setInfo(nextInfo);
+    setSessions(nextSessions);
+    setPresets(nextPresets);
+    setMeeting(nextMeeting);
+    setTemplates(nextTemplates);
+    setGroups(nextGroups);
+    setGlossary(nextGlossary);
+    setDevices(nextDevices);
+    setMicInfo(nextMicInfo);
+    setMeetingElapsed(nextMeeting.elapsedSeconds);
+    if (nextMeeting.sessionId) {
+      const live = await api.getSession(nextMeeting.sessionId);
+      if (live) setMeetingLines(live.lines);
+    }
+
+    const active =
+      nextSettings.providers.find(
+        (provider) => provider.id === nextSettings.activeProviderId,
+      ) ?? nextSettings.providers[0];
+    setProviderDraft(
+      active ??
+        newProvider(
+          nextPresets.find((preset) => preset.id === "deepseek") ??
+            nextPresets[0],
+        ),
+    );
+
+    if (nextSessions[0]) {
+      setSelectedId(nextSessions[0].id);
+      setSession(await api.getSession(nextSessions[0].id));
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
       try {
-        const [
-          nextInfo,
-          nextSettings,
-          nextSessions,
-          nextPresets,
-          nextMeeting,
-          nextTemplates,
-          nextGroups,
-          nextGlossary,
-          nextDevices,
-          nextMicInfo,
-        ] = await Promise.all([
-          api.appInfo(),
-          api.loadSettings(),
-          api.listSessions(),
-          api.providerPresets(),
-          api.meetingStatus(),
-          api.listTemplates(),
-          api.listGroups(),
-          api.listGlossary(),
-          api.audioDevices(),
-          api.virtualMicInfo(),
-        ]);
-        setInfo(nextInfo);
+        const nextSettings = await api.loadSettings();
         setSettings(nextSettings);
-        setSessions(nextSessions);
-        setPresets(nextPresets);
-        setMeeting(nextMeeting);
-        setTemplates(nextTemplates);
-        setGroups(nextGroups);
-        setGlossary(nextGlossary);
-        setDevices(nextDevices);
-        setMicInfo(nextMicInfo);
-        setMeetingElapsed(nextMeeting.elapsedSeconds);
-        if (nextMeeting.sessionId) {
-          const live = await api.getSession(nextMeeting.sessionId);
-          if (live) setMeetingLines(live.lines);
-        }
-
-        const active =
-          nextSettings.providers.find(
-            (provider) => provider.id === nextSettings.activeProviderId,
-          ) ?? nextSettings.providers[0];
-        setProviderDraft(
-          active ??
-            newProvider(
-              nextPresets.find((preset) => preset.id === "deepseek") ??
-                nextPresets[0],
-            ),
-        );
-
-        if (nextSessions[0]) {
-          setSelectedId(nextSessions[0].id);
-          setSession(await api.getSession(nextSessions[0].id));
-        }
+        if (!nextSettings.onboardingDone) return;
+        await loadWorkspace(nextSettings);
       } catch (reason) {
         setError(readError(reason));
       } finally {
         setLoading(false);
       }
     })();
-  }, []);
+  }, [loadWorkspace]);
 
   useEffect(() => {
     const id = providerDraft?.id;
@@ -1108,6 +1114,8 @@ export function App() {
     const next = { ...settings, onboardingDone: true };
     setSettings(next);
     api.saveSettings(next).catch((reason) => setError(readError(reason)));
+    // 引导里可能刚授权麦克风，进主界面顺手把设备和列表补齐。
+    loadWorkspace(next).catch((reason) => setError(readError(reason)));
   };
 
   // 首次启动：先把权限和识别模型走完，未完成时不进主界面。

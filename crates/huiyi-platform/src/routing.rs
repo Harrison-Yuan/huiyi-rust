@@ -33,8 +33,17 @@ pub struct VirtualMicInfo {
     pub switch_tool: bool,
 }
 
+/// 麦克风还没授权时别去枚举输入设备：CoreAudio 会先把系统授权框弹出来，
+/// 而我们要把授权留给首次启动引导和设置页，不让它在冷启动时抢先弹。
+fn microphone_authorized() -> bool {
+    crate::permissions::microphone_status() == "authorized"
+}
+
 /// 当前默认输入设备名；用于判断麦克风有没有被拔掉或切走。
 pub fn default_input_name() -> Option<String> {
+    if !microphone_authorized() {
+        return None;
+    }
     cpal::default_host()
         .default_input_device()
         .and_then(|device| device.name().ok())
@@ -44,9 +53,13 @@ pub fn default_input_name() -> Option<String> {
 pub fn devices() -> Devices {
     let host = cpal::default_host();
 
-    let input: Vec<String> = match host.input_devices() {
-        Ok(iter) => iter.filter_map(|device| device.name().ok()).collect(),
-        Err(_) => Vec::new(),
+    let input: Vec<String> = if microphone_authorized() {
+        match host.input_devices() {
+            Ok(iter) => iter.filter_map(|device| device.name().ok()).collect(),
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
     };
     let output: Vec<String> = match host.output_devices() {
         Ok(iter) => iter.filter_map(|device| device.name().ok()).collect(),

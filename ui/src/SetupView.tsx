@@ -82,6 +82,22 @@ export function SetupView({ settings, onFinish }: Props) {
     }
   };
 
+  // 打开一次采集流，系统才会把会译加进麦克风白名单并弹授权框。
+  const requestMic = async () => {
+    setNote(null);
+    try {
+      await api.startMic();
+      await api.stopMic();
+      setNote(
+        "已请求麦克风授权；如果没看到弹框，请到「系统设置 → 隐私与安全性 → 麦克风」里勾选会译",
+      );
+      await refresh();
+    } catch (reason) {
+      await refresh();
+      setNote(`麦克风没授权：${String(reason)}`);
+    }
+  };
+
   const micOk = permissions?.microphone === "authorized";
   const screenOk = permissions?.screenRecording ?? false;
   const micLabel = permissions
@@ -123,8 +139,16 @@ export function SetupView({ settings, onFinish }: Props) {
             </span>
           </div>
           <div className="button-row">
+            {!micOk && (
+              <button className="primary" onClick={() => void requestMic()}>
+                请求麦克风授权
+              </button>
+            )}
             {!screenOk && (
-              <button className="primary" onClick={() => void requestScreen()}>
+              <button
+                className={micOk ? "primary" : "ghost"}
+                onClick={() => void requestScreen()}
+              >
                 请求屏幕录制授权
               </button>
             )}

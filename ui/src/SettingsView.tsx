@@ -1501,6 +1501,23 @@ function PermissionCard() {
     }
   };
 
+  // 打开一次采集流，系统才会把会译加进麦克风白名单并弹授权框。
+  const requestMic = async () => {
+    setError(null);
+    setMessage(null);
+    try {
+      await api.startMic();
+      await api.stopMic();
+      setMessage(
+        "已请求麦克风授权；如果没看到弹框，请到「系统设置 → 隐私与安全性 → 麦克风」里勾选会译",
+      );
+      await refresh();
+    } catch (reason) {
+      await refresh();
+      setError(`麦克风没授权：${String(reason)}`);
+    }
+  };
+
   const micLabel = status ? (MIC_LABELS[status.microphone] ?? status.microphone) : "检测中…";
   const screenLabel = status
     ? status.screenRecording
@@ -1518,7 +1535,7 @@ function PermissionCard() {
       </div>
       <p className="muted">
         麦克风用来听自己说话；电脑里的声音靠 ScreenCaptureKit 采集，需要「屏幕录制」授权。
-        只查询当前状态，不会主动弹框。
+        平时只查询状态，点下面的按钮才会向系统请求。
       </p>
 
       <div className="status-row">
@@ -1539,6 +1556,11 @@ function PermissionCard() {
       )}
 
       <div className="button-row">
+        {status && status.microphone !== "authorized" && (
+          <button className="primary" onClick={() => void requestMic()}>
+            请求麦克风授权
+          </button>
+        )}
         {status && !status.screenRecording && (
           <button className="primary" onClick={() => void requestScreen()}>
             请求屏幕录制授权

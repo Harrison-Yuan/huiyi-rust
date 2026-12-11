@@ -765,14 +765,16 @@ fn spawn_mic_watch(app: AppHandle) {
                     let Ok(guard) = state.mic.lock() else {
                         continue;
                     };
-                    guard.as_ref().is_some_and(|monitor| {
-                        mic_should_restart(
-                            monitor.device_name(),
-                            huiyi_platform::routing::default_input_name().as_deref(),
-                            monitor.needs_restart(),
-                            speak_enabled,
-                        )
-                    })
+                    let Some(monitor) = guard.as_ref() else {
+                        // 没在采集就不用看设备；启动时问系统要麦克风会先弹一次授权框。
+                        continue;
+                    };
+                    mic_should_restart(
+                        monitor.device_name(),
+                        huiyi_platform::routing::default_input_name().as_deref(),
+                        monitor.needs_restart(),
+                        speak_enabled,
+                    )
                 };
                 if !should_restart {
                     continue;
