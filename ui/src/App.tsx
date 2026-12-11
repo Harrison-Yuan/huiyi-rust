@@ -16,6 +16,7 @@ import type {
   LiveNotesPayload,
   MeetingEndedPayload,
   MeetingApp,
+  MeetingMode,
   MeetingStartedPayload,
   MeetingStatePayload,
   MeetingStatus,
@@ -63,6 +64,11 @@ export function App() {
   const [view, setView] = useState<View>("records");
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  // 事件回调里读不到最新的 settings，线下模式的判断走 ref。
+  const roomModeRef = useRef(false);
+  useEffect(() => {
+    roomModeRef.current = settings?.meetingMode === "Room";
+  }, [settings?.meetingMode]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [providerDraft, setProviderDraft] = useState<AiProvider | null>(null);
   const [keyInput, setKeyInput] = useState("");
@@ -297,7 +303,12 @@ export function App() {
           next.sort((a, b) => a.t - b.t);
           return next;
         });
-        const source = line.speaker === "me" ? "mic" : "system";
+        // 线下会议整场只有一个麦克风通道，所有句子都用来清掉麦克风草稿。
+        const source = roomModeRef.current
+          ? "mic"
+          : line.speaker === "me"
+            ? "mic"
+            : "system";
         setPartials((previous) =>
           previous.filter((partial) => partial.source !== source),
         );
@@ -839,6 +850,14 @@ export function App() {
     }
   };
 
+  /** 后端按设置里的会议形式决定麦克风怎么分人，点选就要立刻落盘。 */
+  const selectMeetingMode = (mode: MeetingMode) => {
+    if (!settings) return;
+    const next = { ...settings, meetingMode: mode };
+    setSettings(next);
+    api.saveSettings(next).catch((reason) => setError(readError(reason)));
+  };
+
   const startMeeting = async () => {
     setMeetingBusy(true);
     setMeetingError(null);
@@ -1263,6 +1282,8 @@ export function App() {
             elapsed={meetingElapsed}
             micEnabled={meeting.micEnabled}
             lines={meetingLines}
+            mode={settings?.meetingMode ?? "Online"}
+            onModeChange={selectMeetingMode}
             notes={liveNotes}
             partials={partials}
             snapshots={snapshots}

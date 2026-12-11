@@ -12,6 +12,7 @@ use huiyi_core::meeting::{MeetingController, MeetingEvent, MeetingOptions};
 use huiyi_core::models::{files_for, AsrModel, ModelStore};
 use huiyi_core::paths;
 use huiyi_core::record::WavWriter;
+use huiyi_core::settings::MeetingMode;
 use huiyi_core::session::{SessionStore, TranscriptLine};
 use huiyi_core::translate::{Kind, Translator};
 use huiyi_core::tts;
@@ -481,6 +482,7 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
             dst_lang,
             translator,
             keep_audio: options.keep_audio,
+            mode: MeetingMode::Online,
         },
     )
     .map_err(|error| error.to_string())?;

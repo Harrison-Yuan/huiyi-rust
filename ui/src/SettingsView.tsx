@@ -187,6 +187,15 @@ export function SettingsView(props: Props) {
           />
 
           <Toggle
+            label="线下多人会议"
+            hint="大家共用一支麦克风时打开：只靠麦克风、按声音区分发言人；线上会议请关闭。这个开关在实时面板开会前也能直接切换。"
+            checked={settings.meetingMode === "Room"}
+            onChange={(value) =>
+              props.onChange({ meetingMode: value ? "Room" : "Online" })
+            }
+          />
+
+          <Toggle
             label="自动纠正词库里的词"
             hint="识别时把常听错的名字、术语替换成词库里的标准写法。"
             checked={settings.glossaryOn}

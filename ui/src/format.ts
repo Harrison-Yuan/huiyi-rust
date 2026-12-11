@@ -40,10 +40,18 @@ function substantive(text: string): boolean {
 
 /** 声音编号（从 1 开始），与 Rust 侧 `speakers::voice_numbers` 一致。 */
 export function voiceNumbers(session: Session | null): Map<number, number> {
+  return voiceNumbersFromLines(session?.lines ?? [], session?.voiceNames ?? null);
+}
+
+/** 会中逐字稿还没有 Session 时也按同一套规则编号。 */
+export function voiceNumbersFromLines(
+  lines: TranscriptLine[],
+  voiceNames: Record<string, string> | null | undefined,
+): Map<number, number> {
   const counts = new Map<number, number>();
   const firstSeen = new Map<number, number>();
   const reached = new Map<number, number>();
-  session?.lines.forEach((line, index) => {
+  lines.forEach((line, index) => {
     if (line.speaker !== "them" || line.voice == null) return;
     if (!firstSeen.has(line.voice)) firstSeen.set(line.voice, index);
     if (!substantive(line.src)) return;
@@ -51,7 +59,7 @@ export function voiceNumbers(session: Session | null): Map<number, number> {
     counts.set(line.voice, seen);
     if (seen === 2) reached.set(line.voice, index);
   });
-  const named = session?.voiceNames ?? {};
+  const named = voiceNames ?? {};
   firstSeen.forEach((index, voice) => {
     if (!reached.has(voice) && (named[String(voice)] ?? "").trim()) {
       reached.set(voice, index);
@@ -63,10 +71,12 @@ export function voiceNumbers(session: Session | null): Map<number, number> {
 
 export function speakerLabel(line: TranscriptLine, session: Session | null): string {
   if (line.speaker === "me") return "你";
-  if (line.voice == null) return "对方";
+  // 线下会议里没有「对方」这个角色，认不出的声音就叫发言人。
+  const unknown = session?.mode === "Room" ? "发言人" : "对方";
+  if (line.voice == null) return unknown;
   const numbers = voiceNumbers(session);
   const number = numbers.get(line.voice);
-  if (number == null) return "对方";
+  if (number == null) return unknown;
 
   const key = String(line.voice);
   const name =

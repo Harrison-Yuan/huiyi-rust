@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { voiceNumbersFromLines } from "./format";
 import type {
+  MeetingMode,
   MeetingNotes,
   MeetingState,
   PartialLine,
@@ -18,6 +20,9 @@ interface Props {
   elapsed: number;
   micEnabled: boolean;
   lines: TranscriptLine[];
+  /** 会议形式：线上分电脑 / 麦克风，线下多人共麦按声音分人。 */
+  mode: MeetingMode;
+  onModeChange: (mode: MeetingMode) => void;
   /** 会中滚动生成的纪要；还没生成时为 null。 */
   notes: MeetingNotes | null;
   partials: PartialLine[];
@@ -39,6 +44,8 @@ export function LiveView({
   elapsed,
   micEnabled,
   lines,
+  mode,
+  onModeChange,
   notes,
   partials,
   snapshots,
@@ -55,7 +62,20 @@ export function LiveView({
   const running = state === "listening";
   const paused = state === "paused";
   const active = running || paused;
+  const room = mode === "Room";
   const [tab, setTab] = useState<"transcript" | "notes">("transcript");
+  const numbers = room ? voiceNumbersFromLines(lines, null) : null;
+
+  /** 线下会议按声纹编号，线上会议还是「麦克风 / 电脑」。 */
+  const tagOf = (line: TranscriptLine): { text: string; tone: string } => {
+    if (!room) {
+      return line.speaker === "me"
+        ? { text: "麦克风", tone: "me" }
+        : { text: "电脑", tone: "them" };
+    }
+    const number = line.voice == null ? undefined : numbers?.get(line.voice);
+    return { text: number ? `发言人 ${number}` : "发言人", tone: "them" };
+  };
 
   return (
     <section className="live">
@@ -64,8 +84,12 @@ export function LiveView({
           <h1>实时面板</h1>
           <p className="live-sub">
             {active
-              ? "正在收听：电脑里的声音和麦克风会分别识别，逐字稿实时写入会议记录。"
-              : "点「开始会议」后，电脑里播放的声音和麦克风会一起听。"}
+              ? room
+                ? "正在收听：麦克风里的每个人按声音分开，逐字稿实时写入会议记录。"
+                : "正在收听：电脑里的声音和麦克风会分别识别，逐字稿实时写入会议记录。"
+              : room
+                ? "点「开始会议」后，共用麦克风里的每个人会按声音分开记录。"
+                : "点「开始会议」后，电脑里播放的声音和麦克风会一起听。"}
           </p>
         </div>
         <div className="live-status">
@@ -73,6 +97,7 @@ export function LiveView({
             className={`live-dot ${running ? "on" : paused ? "paused" : ""}`}
           />
           <span>{running ? "收听中" : paused ? "已暂停" : "未开始"}</span>
+          {active && room && <span className="live-mode-tag">线下多人</span>}
           <b className="live-clock">{clock(elapsed)}</b>
         </div>
       </header>
@@ -81,6 +106,32 @@ export function LiveView({
         <div className="banner error live-banner">
           <span>{error}</span>
           <button onClick={onDismissError}>关闭</button>
+        </div>
+      )}
+
+      {!active && (
+        <div className="live-mode">
+          <div className="segmented" role="group" aria-label="会议形式">
+            <button
+              type="button"
+              className={mode === "Online" ? "active" : ""}
+              onClick={() => onModeChange("Online")}
+            >
+              线上会议
+            </button>
+            <button
+              type="button"
+              className={mode === "Room" ? "active" : ""}
+              onClick={() => onModeChange("Room")}
+            >
+              线下多人
+            </button>
+          </div>
+          <span className="live-mode-hint">
+            {room
+              ? "大家共用一支麦克风：按声音区分发言人，不采集电脑声音。"
+              : "线上会议：电脑里的声音算「对方」，麦克风里的你算「我」。"}
+          </span>
         </div>
       )}
 
@@ -240,18 +291,17 @@ export function LiveView({
             </div>
           ) : (
             <ol className="live-lines">
-              {lines.map((line) => (
-                <li key={line.id} className="live-line">
-                  <span className="live-time">{clock(line.t)}</span>
-                  <span
-                    className={`live-tag ${line.speaker === "me" ? "me" : "them"}`}
-                  >
-                    {line.speaker === "me" ? "麦克风" : "电脑"}
-                  </span>
-                  <p>{line.src}</p>
-                  {line.dst && <p className="live-dst">{line.dst}</p>}
-                </li>
-              ))}
+              {lines.map((line) => {
+                const tag = tagOf(line);
+                return (
+                  <li key={line.id} className="live-line">
+                    <span className="live-time">{clock(line.t)}</span>
+                    <span className={`live-tag ${tag.tone}`}>{tag.text}</span>
+                    <p>{line.src}</p>
+                    {line.dst && <p className="live-dst">{line.dst}</p>}
+                  </li>
+                );
+              })}
               {partials.map((partial) => (
                 <li
                   key={`partial-${partial.source}`}
@@ -259,9 +309,15 @@ export function LiveView({
                 >
                   <span className="live-time">{clock(partial.start)}</span>
                   <span
-                    className={`live-tag ${partial.source === "mic" ? "me" : "them"}`}
+                    className={`live-tag ${
+                      room || partial.source !== "mic" ? "them" : "me"
+                    }`}
                   >
-                    {partial.source === "mic" ? "麦克风" : "电脑"}
+                    {room
+                      ? "说话中"
+                      : partial.source === "mic"
+                        ? "麦克风"
+                        : "电脑"}
                   </span>
                   <div>
                     <p>

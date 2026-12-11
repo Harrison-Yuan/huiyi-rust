@@ -1045,6 +1045,51 @@ select:focus {
   flex-wrap: wrap;
 }
 
+/* 开会前选形式：线上会议 / 线下多人 */
+.live-mode {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.segmented {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+}
+
+.segmented button {
+  padding: 6px 16px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--grey);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.segmented button.active {
+  background: var(--indigo);
+  color: #fff;
+}
+
+.live-mode-hint {
+  color: var(--grey-soft);
+  font-size: 12px;
+}
+
+.live-mode-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(79, 91, 213, 0.12);
+  color: var(--indigo);
+  font-size: 12px;
+}
+
 .live-controls .ghost.off {
   border-color: var(--danger);
   color: var(--danger);

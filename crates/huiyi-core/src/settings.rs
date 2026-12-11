@@ -18,6 +18,19 @@ impl Default for DisplayMode {
     }
 }
 
+/// 会议场景：线上会议分「电脑声音 / 麦克风」，线下多人会议只有麦克风，按声音分人。
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeetingMode {
+    Online,
+    Room,
+}
+
+impl Default for MeetingMode {
+    fn default() -> Self {
+        Self::Online
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeakerDisplayMode {
     Name,
@@ -112,6 +125,7 @@ pub struct AppSettings {
     pub redo_speakers: bool,
     pub speaker_display: SpeakerDisplayMode,
     pub speaker_name_keywords: Option<Vec<String>>,
+    pub meeting_mode: MeetingMode,
     pub live_notes: bool,
     pub glossary_on: bool,
     pub glossary_ai_check: bool,
@@ -169,6 +183,7 @@ impl Default for AppSettings {
             redo_speakers: true,
             speaker_display: SpeakerDisplayMode::Name,
             speaker_name_keywords: None,
+            meeting_mode: MeetingMode::Online,
             live_notes: true,
             glossary_on: true,
             glossary_ai_check: false,
@@ -263,6 +278,20 @@ mod tests {
         assert!(settings.listen_mic);
         assert_eq!(settings.default_template_id, "general");
         assert_eq!(settings.speak_key, SpeakKey::RightOption);
+        assert_eq!(settings.meeting_mode, MeetingMode::Online);
+    }
+
+    #[test]
+    fn room_mode_is_read_back_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        AppSettings {
+            meeting_mode: MeetingMode::Room,
+            ..AppSettings::default()
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(AppSettings::load(&path).meeting_mode, MeetingMode::Room);
     }
 
     #[test]
@@ -280,11 +309,13 @@ mod tests {
         let settings = AppSettings {
             display: DisplayMode::Subtitles,
             speaker_display: SpeakerDisplayMode::NumberOnly,
+            meeting_mode: MeetingMode::Room,
             ..AppSettings::default()
         };
         let json = serde_json::to_string(&settings).unwrap();
         assert!(json.contains("\"display\":\"Subtitles\""));
         assert!(json.contains("\"speakerDisplay\":\"NumberOnly\""));
+        assert!(json.contains("\"meetingMode\":\"Room\""));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 export type DisplayMode = "Notes" | "Subtitles";
 export type SpeakerDisplayMode = "Name" | "NameWithNumber" | "NumberOnly";
 export type SpeakKey = "RightCtrl" | "RightAlt" | "RightOption";
+/** 线上会议分「电脑 / 麦克风」；线下多人会议只有麦克风，按声音分人。 */
+export type MeetingMode = "Online" | "Room";
 
 export interface AppInfo {
   name: string;
@@ -46,6 +48,7 @@ export interface AppSettings {
   redoSpeakers: boolean;
   speakerDisplay: SpeakerDisplayMode;
   speakerNameKeywords: string[] | null;
+  meetingMode: MeetingMode;
   liveNotes: boolean;
   glossaryOn: boolean;
   glossaryAiCheck: boolean;
@@ -155,6 +158,8 @@ export interface Session {
   voiceNames?: Record<string, string> | null;
   voiceGuesses?: Record<string, { name: string; evidence: string }> | null;
   speakerDisplay?: SpeakerDisplayMode | null;
+  /** 线下多人会议记 Room；旧记录没有这个字段，按线上理解。 */
+  mode?: MeetingMode | null;
   userNotes?: string | null;
   snapshots?: unknown[] | null;
 }

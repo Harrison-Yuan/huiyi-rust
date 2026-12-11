@@ -1,6 +1,6 @@
 use crate::error::Result;
 use crate::log;
-use crate::settings::SpeakerDisplayMode;
+use crate::settings::{MeetingMode, SpeakerDisplayMode};
 use chrono::{DateTime, Datelike, Local, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -183,6 +183,9 @@ pub struct Session {
     pub voice_guesses: Option<HashMap<String, VoiceGuess>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speaker_display: Option<SpeakerDisplayMode>,
+    /// 线下多人会议记 `Room`；线上会议省略，旧记录按线上理解。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<MeetingMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_notes: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -206,6 +209,7 @@ impl Default for Session {
             voice_names: None,
             voice_guesses: None,
             speaker_display: None,
+            mode: None,
             user_notes: None,
             voice_vectors: None,
             snapshots: None,

@@ -4,7 +4,7 @@
 //! 参考实现：`huiyi/src/HuiYi.Core/Speakers.cs` 的 `SpeakerLabels`。
 
 use crate::session::{Session, TranscriptLine};
-use crate::settings::SpeakerDisplayMode;
+use crate::settings::{MeetingMode, SpeakerDisplayMode};
 use std::collections::HashMap;
 
 /// 一个声音说到几句才会显示编号。
@@ -101,6 +101,8 @@ pub struct SpeakerLabels {
     numbers: HashMap<i32, usize>,
     names: HashMap<usize, String>,
     mode: SpeakerDisplayMode,
+    /// 线下多人会议：没有编号的声音也不该叫「对方」。
+    room: bool,
 }
 
 impl SpeakerLabels {
@@ -109,11 +111,12 @@ impl SpeakerLabels {
         if line.speaker == "me" {
             return "我".into();
         }
+        let unknown = if self.room { "发言人" } else { "对方" };
         let Some(voice) = line.voice else {
-            return "对方".into();
+            return unknown.into();
         };
         let Some(number) = self.numbers.get(&voice) else {
-            return "对方".into();
+            return unknown.into();
         };
         format(
             *number,
@@ -180,6 +183,7 @@ pub fn labels(session: &Session, fallback: SpeakerDisplayMode) -> SpeakerLabels 
         numbers,
         names,
         mode: session.speaker_display.unwrap_or(fallback),
+        room: session.mode == Some(MeetingMode::Room),
     }
 }
 
@@ -296,6 +300,18 @@ mod tests {
         let numbers = voice_numbers(&session);
         assert_eq!(numbers.get(&3), Some(&1));
         assert_eq!(numbers.get(&0), Some(&2));
+    }
+
+    #[test]
+    fn numbered_voice_letter_for_room_meetings() {
+        let mut session = session(vec![
+            line(0.0, "them", Some(0), "我们先看第一项"),
+            line(1.0, "them", None, "嗯"),
+        ]);
+        session.mode = Some(MeetingMode::Room);
+        let labels = labels(&session, SpeakerDisplayMode::Name);
+        // 还没凑够两句的声音不编号，但线下会议里是「发言人」而不是「对方」。
+        assert_eq!(labels.of(&session.lines[1]), "发言人");
     }
 
     #[test]

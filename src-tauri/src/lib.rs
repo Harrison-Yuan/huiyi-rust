@@ -17,7 +17,7 @@ use huiyi_core::session::{
     MeetingNotes, MeetingSnapshot, NoteItem, NoteTerm, OrgSnapshot, Session, SessionGroup,
     SessionStore, SessionSummary, TranscriptLine,
 };
-use huiyi_core::settings::{AiProvider, AppSettings};
+use huiyi_core::settings::{AiProvider, AppSettings, MeetingMode};
 use huiyi_core::speakers::{self, VoiceInfo};
 use huiyi_core::sync::{self, SyncFailure, SyncSettings, SyncSummary};
 use huiyi_core::templates::{NoteTemplate, TemplateStore};
@@ -896,6 +896,7 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
             dst_lang,
             translator,
             keep_audio: settings.keep_audio,
+            mode: settings.meeting_mode,
         },
     )
     .map_err(|error| error.to_string())?;
@@ -914,8 +915,11 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
     if let Err(error) = ensure_mic_monitor(&app, &state) {
         huiyi_core::log::debug(format!("meeting: 麦克风不可用 ({error})"));
     }
-    if let Err(error) = ensure_system_audio_monitor(&app, &state) {
-        huiyi_core::log::debug(format!("meeting: 系统声音不可用 ({error})"));
+    // 线下会议只有麦克风，不去碰屏幕录制，省掉一次注定失败的授权尝试。
+    if settings.meeting_mode != MeetingMode::Room {
+        if let Err(error) = ensure_system_audio_monitor(&app, &state) {
+            huiyi_core::log::debug(format!("meeting: 系统声音不可用 ({error})"));
+        }
     }
     let _ = app.emit("meeting-started", MeetingStartedPayload { session_id: session_id.clone() });
     let _ = app.emit("meeting-state", MeetingStatePayload { state: "listening" });

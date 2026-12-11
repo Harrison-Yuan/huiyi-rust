@@ -11,6 +11,7 @@ use crate::record::{self, Recorder};
 use crate::session::{
     MeetingNotes, MeetingSnapshot, Session, SessionStore, TranscriptLine,
 };
+use crate::settings::MeetingMode;
 use crate::translate::{same_language, Job, JobKind, TranslationWorker, Translator};
 use chrono::Utc;
 use std::time::{Duration, Instant};
@@ -47,6 +48,8 @@ pub struct MeetingOptions {
     pub translator: Option<Translator>,
     /// 会后保留本地录音（两路 WAV，混成单声道后归档）。
     pub keep_audio: bool,
+    /// 线下多人会议：麦克风里的每个人按声音分人，而不是整路算「我」。
+    pub mode: MeetingMode,
 }
 
 impl MeetingOptions {
@@ -55,6 +58,7 @@ impl MeetingOptions {
             dst_lang: dst_lang.into(),
             translator: None,
             keep_audio: false,
+            mode: MeetingMode::Online,
         }
     }
 }
@@ -76,13 +80,15 @@ pub enum MeetingEvent {
 }
 
 /// 把识别结果变成 `session.json` 里的一行。
-fn line_from_heard(heard: &HeardLine, dst_lang: &str) -> TranscriptLine {
+fn line_from_heard(heard: &HeardLine, dst_lang: &str, mode: MeetingMode) -> TranscriptLine {
     TranscriptLine {
         id: new_line_id(),
         t: round2(heard.start),
-        speaker: match heard.source {
-            AudioSource::Mic => "me".into(),
-            AudioSource::System => "them".into(),
+        speaker: match (heard.source, mode) {
+            // 线下多人会议里麦克风装着所有人，交给声纹分人。
+            (AudioSource::Mic, MeetingMode::Room) => "them".into(),
+            (AudioSource::Mic, MeetingMode::Online) => "me".into(),
+            (AudioSource::System, _) => "them".into(),
         },
         src: heard.text.clone(),
         src_lang: heard.lang.clone(),
@@ -138,6 +144,7 @@ pub struct MeetingController {
     dirty: bool,
     last_save: Instant,
     dst_lang: String,
+    mode: MeetingMode,
     translator: Option<TranslationWorker>,
     /// 本地录音；没有开启「保留录音」时为 None。
     recorder: Option<Recorder>,
@@ -160,7 +167,10 @@ impl MeetingController {
         while store.all().iter().any(|session| session.id == id) {
             id.push('b');
         }
-        let session = Session::new(id, Session::default_title(now), now);
+        let mut session = Session::new(id, Session::default_title(now), now);
+        if options.mode == MeetingMode::Room {
+            session.mode = Some(MeetingMode::Room);
+        }
         // 先把文件夹和空记录写下来：中途崩溃也能看到这场会议还在进行。
         store.save(&session)?;
         log::debug(format!("meeting: 开始 {}", session.id));
@@ -187,6 +197,7 @@ impl MeetingController {
             dirty: false,
             last_save: Instant::now(),
             dst_lang: options.dst_lang,
+            mode: options.mode,
             translator,
             recorder,
             last_partial: None,
@@ -352,7 +363,7 @@ impl MeetingController {
                     });
                 }
                 ListenEvent::Final(heard) => {
-                    let line = line_from_heard(&heard, &self.dst_lang);
+                    let line = line_from_heard(&heard, &self.dst_lang, self.mode);
                     self.submit_line_translation(&line);
                     insert_line(&mut self.session.lines, line.clone());
                     self.dirty = true;
@@ -511,7 +522,7 @@ mod tests {
             voice: Some(3),
             fixes: Vec::new(),
         };
-        let line = line_from_heard(&heard, "en");
+        let line = line_from_heard(&heard, "en", MeetingMode::Online);
         assert_eq!(line.speaker, "me");
         assert_eq!(line.t, 1.23);
         assert_eq!(line.end, Some(2.35));
@@ -521,6 +532,22 @@ mod tests {
         assert_eq!(line.dst_lang, "en");
         assert_eq!(line.id.len(), 12);
         assert!(line.id.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn room_mode_treats_the_mic_as_many_speakers() {
+        let heard = HeardLine {
+            source: AudioSource::Mic,
+            text: "大家好".into(),
+            lang: "zh-CN".into(),
+            start: 0.5,
+            end: 1.5,
+            voice: Some(2),
+            fixes: Vec::new(),
+        };
+        let line = line_from_heard(&heard, "en", MeetingMode::Room);
+        assert_eq!(line.speaker, "them");
+        assert_eq!(line.voice, Some(2));
     }
 
     #[test]
