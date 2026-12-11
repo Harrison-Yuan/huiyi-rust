@@ -2051,7 +2051,7 @@ fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, St
         &samples,
         false,
         |buffer| Some(recognizer.recognize(buffer).text),
-        |text| translator.translate(text, &src_lang, &dst_lang, Kind::Sentence, None),
+        |text| translator.translate(text, &src_lang, &dst_lang, Kind::Speak, None),
         &speaker,
     )?;
     Ok(outcome.map(|outcome| InterpretResult {

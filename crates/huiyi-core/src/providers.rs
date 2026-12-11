@@ -24,6 +24,9 @@ pub struct ProviderPreset {
     pub key_optional: bool,
     #[serde(skip)]
     pub thinking_off: ThinkingOff,
+    /// 两次请求起点的最小间隔；平台限流紧的一档放宽。
+    #[serde(skip)]
+    pub spacing_ms: u64,
 }
 
 impl ProviderPreset {
@@ -59,6 +62,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: THINKING,
+        spacing_ms: 600,
     },
     ProviderPreset {
         id: "bailian",
@@ -70,6 +74,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ENABLE_THINKING,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "deepseek",
@@ -81,6 +86,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: THINKING,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "ark",
@@ -96,6 +102,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: THINKING,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "ucloud",
@@ -114,6 +121,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: THINKING,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "moonshot",
@@ -125,6 +133,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "zhipu",
@@ -136,6 +145,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: THINKING,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "minimax",
@@ -147,6 +157,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "hunyuan",
@@ -158,6 +169,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "qianfan",
@@ -169,6 +181,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "siliconflow",
@@ -180,6 +193,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ENABLE_THINKING,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "openai",
@@ -191,6 +205,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "openrouter",
@@ -202,6 +217,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "ollama",
@@ -213,6 +229,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: Some("/v1"),
         key_optional: true,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
     ProviderPreset {
         id: "custom",
@@ -224,6 +241,7 @@ pub static PRESETS: &[ProviderPreset] = &[
         default_api_path: None,
         key_optional: false,
         thinking_off: ThinkingOff::None,
+        spacing_ms: 250,
     },
 ];
 

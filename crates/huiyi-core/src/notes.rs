@@ -188,6 +188,7 @@ pub fn generate_with(
             SYSTEM_PROMPT,
             &user_prompt(template, language, base.as_ref(), chunk, true),
             REQUEST_TIMEOUT,
+            ai::Priority::Notes,
         )
         .map_err(CoreError::Message)?;
         let notes =
@@ -238,6 +239,7 @@ pub fn update_live(
             SYSTEM_PROMPT,
             &user_prompt(&template, language, base.as_ref(), segment, false),
             REQUEST_TIMEOUT,
+            ai::Priority::Notes,
         )
         .map_err(CoreError::Message)?;
         let notes =

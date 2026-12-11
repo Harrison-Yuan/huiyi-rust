@@ -9,9 +9,8 @@ use crate::log;
 use crate::settings::AiProvider;
 use regex::Regex;
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -22,11 +21,13 @@ pub const AI: &str = "ai";
 
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
 
-/// 翻译用途：草稿更短超时，正式句子给足时间。
+/// 翻译用途：草稿更短超时；按住说话的同传要等得起，给足时间。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Draft,
     Sentence,
+    /// 同传播报：拿到译文的用时决定对方等多久，所以优先级最高。
+    Speak,
 }
 
 impl Kind {
@@ -34,6 +35,14 @@ impl Kind {
         match self {
             Kind::Draft => Duration::from_secs(4),
             Kind::Sentence => Duration::from_secs(6),
+            Kind::Speak => Duration::from_secs(10),
+        }
+    }
+
+    fn priority(self) -> ai::Priority {
+        match self {
+            Kind::Speak => ai::Priority::Speak,
+            Kind::Sentence | Kind::Draft => ai::Priority::Translate,
         }
     }
 }
@@ -242,6 +251,7 @@ impl Translator {
             &prompt,
             "Translate.",
             kind.timeout(),
+            kind.priority(),
         ) {
             Ok(reply) if !reply.is_empty() => Some(reply),
             Ok(_) => None,
@@ -273,7 +283,7 @@ impl Translator {
                     if let Ok(mut resting) = self.resting.lock() {
                         resting.remove(id);
                     }
-                    if kind == Kind::Sentence {
+                    if kind != Kind::Draft {
                         log::debug(format!("translate: {} 完成", engine_name(id)));
                     }
                     return Some(out.trim().to_string());
@@ -633,32 +643,80 @@ pub struct JobResult {
     pub text: Option<String>,
 }
 
-/// 后台翻译线程：一次只翻一条，结果放在共享队列里由会议控制器取走。
+/// 待翻译队列：整句先翻，草稿只留最新一条。
+///
+/// 整句要写回逐字稿，不能被正在说话的草稿拖住；草稿只影响正在说的那一行，
+/// 留旧的那条没有意义。整句进来时把排着的草稿丢掉，也少发一次注定过时的请求。
+#[derive(Default)]
+struct Pending {
+    lines: VecDeque<Job>,
+    draft: Option<Job>,
+    closed: bool,
+}
+
+impl Pending {
+    /// 入队；被挤掉的草稿返回给调用方补一条「跳过」结果。
+    fn push(&mut self, job: Job) -> Option<Job> {
+        match job.kind {
+            JobKind::Line { .. } => {
+                self.lines.push_back(job);
+                self.draft.take()
+            }
+            JobKind::Draft { .. } => {
+                self.draft = Some(job);
+                None
+            }
+        }
+    }
+
+    fn next(&mut self) -> Option<Job> {
+        self.lines.pop_front().or_else(|| self.draft.take())
+    }
+}
+
+type Queue = Arc<(Mutex<Pending>, Condvar)>;
+
+/// 后台翻译线程：整句优先，一次只翻一条，结果放在共享队列里由会议控制器取走。
 pub struct TranslationWorker {
-    sender: Option<Sender<Job>>,
+    queue: Queue,
     worker: Option<JoinHandle<()>>,
     results: Arc<Mutex<Vec<JobResult>>>,
 }
 
 impl TranslationWorker {
     pub fn start(translator: Translator) -> Self {
-        let (sender, receiver) = mpsc::channel::<Job>();
+        let queue: Queue = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let results = Arc::new(Mutex::new(Vec::new()));
+        let worker_queue = Arc::clone(&queue);
         let worker_results = Arc::clone(&results);
         let worker = thread::Builder::new()
             .name("huiyi-translate".into())
-            .spawn(move || run_translator(receiver, translator, worker_results))
+            .spawn(move || run_translator(worker_queue, translator, worker_results))
             .ok();
         Self {
-            sender: Some(sender),
+            queue,
             worker,
             results,
         }
     }
 
     pub fn submit(&self, job: Job) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(job);
+        let (lock, ready) = &*self.queue;
+        let mut pending = lock.lock().unwrap_or_else(|error| error.into_inner());
+        if pending.closed {
+            return;
+        }
+        let dropped = pending.push(job);
+        ready.notify_one();
+        drop(pending);
+        if let Some(job) = dropped {
+            // 给被丢掉的草稿回一条空结果，会议控制器才能把「草稿在飞」的标记放下。
+            if let Ok(mut results) = self.results.lock() {
+                results.push(JobResult {
+                    kind: job.kind,
+                    text: None,
+                });
+            }
         }
     }
 
@@ -671,7 +729,12 @@ impl TranslationWorker {
 
     /// 结束：等队列里的句子翻完（停止会议时用）。
     pub fn finish(&mut self) {
-        self.sender.take();
+        {
+            let (lock, ready) = &*self.queue;
+            let mut pending = lock.lock().unwrap_or_else(|error| error.into_inner());
+            pending.closed = true;
+            ready.notify_all();
+        }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -685,11 +748,25 @@ impl Drop for TranslationWorker {
 }
 
 fn run_translator(
-    receiver: Receiver<Job>,
+    queue: Queue,
     translator: Translator,
     results: Arc<Mutex<Vec<JobResult>>>,
 ) {
-    while let Ok(job) = receiver.recv() {
+    loop {
+        let job = {
+            let (lock, ready) = &*queue;
+            let mut pending = lock.lock().unwrap_or_else(|error| error.into_inner());
+            loop {
+                if let Some(job) = pending.next() {
+                    break Some(job);
+                }
+                if pending.closed {
+                    break None;
+                }
+                pending = ready.wait(pending).unwrap_or_else(|error| error.into_inner());
+            }
+        };
+        let Some(job) = job else { return };
         let (target, kind) = match &job.kind {
             JobKind::Line { target, .. } => (target.clone(), Kind::Sentence),
             JobKind::Draft { target, .. } => (target.clone(), Kind::Draft),
@@ -756,6 +833,41 @@ mod tests {
             translator.translate("你好", "zh-CN", "zh-TW", Kind::Sentence, None),
             Some("你好".to_string())
         );
+    }
+
+    #[test]
+    fn lines_go_before_drafts_and_only_the_newest_draft_stays() {
+        let draft = |text: &str, seq: u64| Job {
+            kind: JobKind::Draft {
+                seq,
+                target: "en".into(),
+            },
+            text: text.into(),
+            source: "zh-CN".into(),
+            shown: None,
+        };
+        let line = |text: &str| Job {
+            kind: JobKind::Line {
+                line_id: "l1".into(),
+                target: "en".into(),
+            },
+            text: text.into(),
+            source: "zh-CN".into(),
+            shown: None,
+        };
+
+        let mut pending = Pending::default();
+        assert!(pending.push(draft("旧草稿", 1)).is_none());
+        // 整句进来：排着的草稿被丢回去补「跳过」结果，整句排到最前。
+        let dropped = pending.push(line("整句")).expect("过时草稿没被挤掉");
+        assert!(matches!(dropped.kind, JobKind::Draft { .. }));
+        assert!(pending.push(draft("新草稿", 2)).is_none());
+
+        let first = pending.next().expect("整句应该先翻");
+        assert!(matches!(first.kind, JobKind::Line { .. }));
+        let second = pending.next().expect("然后是最新的草稿");
+        assert_eq!(second.text, "新草稿");
+        assert!(pending.next().is_none());
     }
 
     #[test]
