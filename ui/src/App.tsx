@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { LiveView } from "./LiveView";
 import { RecordsView } from "./RecordsView";
+import { SetupView } from "./SetupView";
 import { SettingsView } from "./SettingsView";
 import { TodoView } from "./TodoView";
 import type {
@@ -1101,6 +1102,18 @@ export function App() {
     await api.stopPlayback().catch(() => {});
     setPlaying(null);
   };
+
+  const finishOnboarding = () => {
+    if (!settings) return;
+    const next = { ...settings, onboardingDone: true };
+    setSettings(next);
+    api.saveSettings(next).catch((reason) => setError(readError(reason)));
+  };
+
+  // 首次启动：先把权限和识别模型走完，未完成时不进主界面。
+  if (settings && !settings.onboardingDone) {
+    return <SetupView settings={settings} onFinish={finishOnboarding} />;
+  }
 
   return (
     <div className="app-shell">
