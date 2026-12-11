@@ -81,37 +81,61 @@ HUIYI_DATA=/tmp/huiyi-rust-dev ./scripts/cargo-macos.sh run -p huiyi-rust
 
 ## 参考实现映射
 
-- `../../huiyi/src/HuiYi.Core/Audio/Capture.cs` → `crates/huiyi-core/src/audio.rs`、`listen.rs`
-- `../../huiyi/src/HuiYi.Core/Speech/ListenEngine.cs` → `crates/huiyi-core/src/listen.rs`
-- `../../huiyi/src/HuiYi.Core/Speech/Recognizer.cs` → `crates/huiyi-core/src/asr.rs`
-- `../../huiyi/src/HuiYi.Core/Speech/ModelStore.cs` → `crates/huiyi-core/src/models.rs`
-- `../../huiyi/src/HuiYi.Core/Speech/MediaImport.cs` → `crates/huiyi-core/src/media_import.rs`
-- `../../huiyi/src/HuiYi.Core/Speech/RemoteAsr.cs` → `crates/huiyi-core/src/remote_asr.rs`
-- `../../huiyi/src/HuiYi.Core/MeetingController.cs` → `crates/huiyi-core/src/meeting.rs`
-- `../../huiyi/src/HuiYi.Core/Translator.cs` → `crates/huiyi-core/src/translate.rs`
-- `../../huiyi/src/HuiYi.Core/MachineTranslators.cs` → `crates/huiyi-core/src/translate/machine.rs`
-- `../../huiyi/src/HuiYi.Core/Notes.cs`、`NotesBatch.cs` → `crates/huiyi-core/src/notes/`
-- `../../huiyi/src/HuiYi.Core/Glossary.cs`、`HeardText.cs`、`Languages.cs` → `crates/huiyi-core/src/text/`
-- `../../huiyi/src/HuiYi.Core/Speakers.cs`、`Rediarizer.cs` → `crates/huiyi-core/src/speakers.rs`
-- `../../huiyi/src/HuiYi.Core/VoiceClone.cs`、`VoiceLibrary.cs` → `crates/huiyi-core/src/voice/`
-- `../../huiyi/src/HuiYi.Core/Sync/` → `crates/huiyi-core/src/sync/`
-- `../../huiyi/src/HuiYi.Core/TodoCenter.cs`、`WordExport.cs`、`SessionPackage.cs`、`SessionSearch.cs`、`SessionOrganization.cs` → 对应 `todo.rs`、`export/`、`session/`
-- `../../huiyi/src/HuiYi.Platform.Windows/Audio/WindowsCapture.cs` → `crates/huiyi-platform/src/mic.rs`、`system_audio.rs`
-- `../../huiyi/src/HuiYi.Platform.Windows/Speak/SpeakEngine.cs` → `crates/huiyi-platform/src/speak.rs`
-- `../../huiyi/src/HuiYi.Platform.Windows/Speak/MicRouting.cs` → `crates/huiyi-platform/src/mic_routing.rs`
-- `../../huiyi/src/HuiYi.Platform.Windows/MicUsers.cs` → `crates/huiyi-platform/src/meeting_apps.rs`
-- `../../huiyi/src/HuiYi.Platform.Windows/Speech/WindowsMediaImport.cs` → `crates/huiyi-platform/src/media.rs`
-- `../../huiyi/src/HuiYi.Platform.Windows/WindowsAudioArchive.cs` → `crates/huiyi-platform/src/audio_archive.rs`
-- `../../huiyi/src/HuiYi.Core/Speech/BilibiliAudio.cs`、`VideoDownload.cs` → `crates/huiyi-core/src/video/`
+路径以仓库内实际文件为准；`../huiyi` 是 C#/WPF 参考实现。
+
+领域层 `crates/huiyi-core/src/`：
+
+- `HuiYi.Core/Speech/ListenEngine.cs` → `listen.rs`
+- `HuiYi.Core/Speech/Recognizer.cs` → `asr.rs`
+- `HuiYi.Core/Speech/ModelStore.cs` → `models.rs`
+- `HuiYi.Core/Audio/Capture.cs`（帧格式与重采样）→ `audio.rs`、`vad.rs`
+- `HuiYi.Core/MeetingController.cs` → `meeting.rs`
+- `HuiYi.Core/Sessions.cs` → `session.rs`
+- `HuiYi.Core/Settings.cs` → `settings.rs`
+- `HuiYi.Core/Ai.cs` → `ai.rs`
+- `HuiYi.Core/Translator.cs`、`MachineTranslators.cs` → `translate.rs`
+- `HuiYi.Core/Notes.cs`、`NotesBatch.cs` → `notes.rs`
+- `HuiYi.Core/NoteTemplates.cs` → `templates.rs`
+- `HuiYi.Core/Glossary.cs`、`HeardText.cs`、`Languages.cs` → `glossary.rs`
+- `HuiYi.Core/Speakers.cs`、`Rediarizer.cs`、声纹模块 → `speakers.rs`、`diarize.rs`
+- `HuiYi.Core/VoiceClone.cs`、`VoiceLibrary.cs` → `voice_clone.rs`、`tts.rs`
+- `HuiYi.Core/TodoCenter.cs` → `todos.rs`
+- `HuiYi.Core/WordExport.cs` → `export.rs`
+- `HuiYi.Core/SessionImport.cs`、`Speech/MediaImport.cs` → `import.rs`
+- `HuiYi.Core/SessionSearch.cs`、`SessionOrganization.cs`、`SessionPackage.cs` → `session.rs`（搜索、分组归档、同步快照）
+- `HuiYi.Core/Sync/` → `sync/`
+- `HuiYi.Core/ConfigPairing.cs` → `pairing.rs`
+- `HuiYi.Core/ReleaseCheck.cs` → `updates.rs`
+- `HuiYi.Core/AudioArchive.cs` → `record.rs`
+
+平台层 `crates/huiyi-platform/src/`：
+
+- `HuiYi.Platform.Windows/Audio/WindowsCapture.cs` → `mic.rs`、`system_audio.rs`
+- `HuiYi.Platform.Windows/DpapiKeyStore.cs` → `keychain.rs`（换成 macOS Keychain）
+- `HuiYi.Platform.Windows/Speak/SpeakEngine.cs` → `player.rs` + `huiyi-core/tts.rs`（`say` 合成、AVAudioPlayer 播放）
+- `HuiYi.Platform.Windows/Speak/MicRouting.cs` → `routing.rs`
+- `HuiYi.Platform.Windows/Speak/VoiceSampleRecorder.cs` → `mic.rs`（样本采集）
+- `HuiYi.Platform.Windows/MicUsers.cs` → `mic_users.rs`（macOS 改为 CoreAudio `DeviceIsRunningSomewhere` + `TranslatePIDToProcessObject` 推断）与 `apps.rs`（会议应用进程）
+- `HuiYi.Platform.Windows/WindowsAudioArchive.cs` → `huiyi-core/record.rs`
+
+桌面壳 `src-tauri/src/lib.rs` 与界面：
+
+- `HuiYi/App.xaml.cs`、`Native.cs` → Tauri 命令、托盘、窗口、快捷键、通知、截图、权限
+- `HuiYi/SubtitleWindow.xaml.cs` → `ui/src/SubtitleView.tsx` + `huiyi-platform/floating.rs`
+- `HuiYi/NotesWindow.*`（实时面板）→ `ui/src/LiveView.tsx`
+- `HuiYi/MainWindow.*`（记录）→ `ui/src/App.tsx` 与列表视图组件
+- `HuiYi/SettingsWindow.*` → `ui/src/SettingsView.tsx`
+
+未移植（C# 有、Rust 暂时没有）：`Speech/RemoteAsr.cs`（远程识别）、`Speech/BilibiliAudio.cs`、`Speech/VideoDownload.cs`（视频下载）、`MeetingQa.cs`（会议问答）、`MeetingRedo.cs`（重做发言人）、`MeetingStartWatch.cs`、`MeetingEndWatch.cs`（会议自动开始/结束监听）、`StableDraft.cs`（草稿稳定化）、`JsonMend.cs`（模型输出 JSON 修补）。
 
 UI 参考（只参考交互与信息结构）：
 
-- `../../huiyi/src/HuiYi/MainWindow.*`：会议记录
-- `../../huiyi/src/HuiYi/NotesWindow.*`：实时面板
-- `../../huiyi/src/HuiYi/SubtitleWindow.*`：悬浮字幕
-- `../../huiyi/src/HuiYi/SettingsWindow.*`：设置
-- `../../huiyi/src/HuiYi/SetupWindow.*`：首次引导
-- `../../huiyi/src/HuiYi/GlossaryWindow.*`、`TemplateWindow.*`、`SpeakersWindow.*`、`TodoCenterWindow.*`、`AskMeetingWindow.*`、`MediaImportWindow.*`、`PairingWindow.*`、`VoiceLibraryWindow.*`
+- `../huiyi/src/HuiYi/MainWindow.*`：会议记录
+- `../huiyi/src/HuiYi/NotesWindow.*`：实时面板
+- `../huiyi/src/HuiYi/SubtitleWindow.*`：悬浮字幕
+- `../huiyi/src/HuiYi/SettingsWindow.*`：设置
+- `../huiyi/src/HuiYi/SetupWindow.*`：首次引导
+- `../huiyi/src/HuiYi/GlossaryWindow.*`、`TemplateWindow.*`、`SpeakersWindow.*`、`TodoCenterWindow.*`、`AskMeetingWindow.*`、`MediaImportWindow.*`、`PairingWindow.*`、`VoiceLibraryWindow.*`
 
 ---
 
@@ -575,11 +599,11 @@ UI 参考（只参考交互与信息结构）：
   - [x] 屏幕与系统录音（`CGPreflightScreenCaptureAccess` 查询 + `CGRequestScreenCaptureAccess` 请求授权；未授权时提示「只能录麦克风，听不到电脑声音」）
   - [x] Input Monitoring（M9 已做：`permissions` 预检 + 设置页「全局快捷键与麦克风」卡片的引导与跳转）
   - [x] 管理员安装 BlackHole（设置页「虚拟麦克风」卡片：未安装时给出下载 → 安装（要管理员密码）→ 重新检测 → 切换默认输入的四步引导）
-- [ ] 文档
-  - [ ] README 功能表
-  - [ ] `docs/roadmap.md` 更新
-  - [ ] AGENTS.md（Rust 版硬规则）
-  - [ ] 参考实现映射
+- [x] 文档
+  - [x] README 功能表（按「实时记录 / 翻译 / 纪要 / 同传 / 记录管理 / 录音回放 / 悬浮字幕 / macOS 集成 / 权限引导 / 更新发布」十组重写，补数据兼容与已知限制）
+  - [x] `docs/roadmap.md` 更新（M1–M10 勾选与验证记录；参考实现映射改为按仓库实际文件，补「未移植」清单）
+  - [x] AGENTS.md（Rust 版硬规则：Keychain、AI 请求规则、不朗读原文、不打包模型、悬浮窗不抢焦点/防截屏、领域层无界面、音频不过 IPC、session.json 兼容、日志脱敏、用词与提交约定）
+  - [x] 参考实现映射（核对并修正失效路径：`mic_routing.rs`→`routing.rs`、`meeting_apps.rs`→`apps.rs`、`media.rs`→`import.rs`、`audio_archive.rs`→`record.rs`，删掉不存在的 `translate/machine.rs`、`text/`、`voice/`、`video/`）
 
 验证记录（2026-12-11）：
 
@@ -595,6 +619,10 @@ UI 参考（只参考交互与信息结构）：
 - 设置页新增「隐私权限」卡片（麦克风/屏幕录制状态、引导列表、请求屏幕录制授权、两个跳转按钮、重新检测），虚拟麦克风卡片在未安装 BlackHole 时补了四步安装引导（下载 → 安装要管理员密码 → 重新检测 → 切换默认输入）。
 - 性能两项按代码路径核对完成：音频帧（`AudioFrame.samples`）只在 Rust 内从 `MicMonitor`/`SystemAudioMonitor` 进 `consume_frame` → `MeetingController::push`，跨 IPC 的事件只带 `level` 或文本；识别与翻译都在独立线程。1 小时长跑的内存/CPU 仍待有模型文件的机器实测（本机未下载 240 MB 识别模型）。
 - 本轮验证：`cargo test -p huiyi-platform --lib` 13 项通过（新增 media guidance/probe 两项）、`cargo check -p huiyi-rust` 通过、`npm --prefix ui run build` 通过；新增命令 `media_permissions` / `request_screen_permission` 已注册。
+- 文档（2026-12-11）：README 的功能列表改成十组表格，补「数据与旧版互通」（`session.json` 与 Cicada 兼容、设置保留未知字段、密钥只进 Keychain）与「已知限制」（未移植的远程识别/视频下载/会议问答，以及需要人工确认的防截屏、Carbon 兜底、开机启动、签名公证）。
+- 新增仓库根 `AGENTS.md`：把硬规则落到仓库内 —— Keychain、AI 请求不带 `max_tokens` 且按平台关思考、只朗读成功译文、不打包模型与虚拟声卡、悬浮窗不抢焦点且默认防截屏、`huiyi-core` 无界面、音频不过 IPC、`session.json` 兼容、日志脱敏；另附结构、命令、验证清单与提交约定（主题中文）。
+- 参考实现映射逐条核对：改成「仓库实际文件」的写法，修正 4 条失效路径（`mic_routing.rs`→`routing.rs`、`meeting_apps.rs`→`apps.rs`、`media.rs`→`import.rs`、`audio_archive.rs`→`record.rs`），删掉不存在的 `translate/machine.rs`、`text/`、`voice/`、`video/`，补 `src-tauri` 与四个主要窗口的对应关系；并列出 C# 有而 Rust 没有的 9 个文件（`RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend`），避免以后误以为已移植。
+- 本轮为纯文档改动，未动代码；改完重跑 `cargo test -p huiyi-core`（167 + 3）与 `cargo test -p huiyi-platform --lib`（13）确认仓库状态干净。
 
 ---
 
