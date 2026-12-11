@@ -20,8 +20,9 @@ pub use floating::{FloatingOptions, configure as configure_floating};
 pub use keychain::KeychainStore;
 pub use mic::{MicEvent, MicMonitor};
 pub use mic_users::{MicUsage, MicUser, mic_usage};
-pub use permissions::{HotkeyPermissions, guidance as permission_guidance, hotkey_permissions,
-                      open_privacy_pane};
+pub use permissions::{HotkeyPermissions, MediaPermissions,
+                      guidance as permission_guidance, hotkey_permissions, media_guidance,
+                      media_permissions, open_privacy_pane, request_screen_recording};
 pub use player::Player;
 pub use routing::{Devices, VirtualMicInfo};
 pub use system_audio::{SystemAudioEvent, SystemAudioMonitor};

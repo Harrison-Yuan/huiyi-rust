@@ -105,6 +105,103 @@ pub fn hotkey_permissions() -> HotkeyPermissions {
     }
 }
 
+/// 采集相关权限：麦克风与屏幕录制。
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaPermissions {
+    /// 麦克风：`authorized` / `denied` / `restricted` / `not-determined` / `unknown`。
+    pub microphone: String,
+    /// 屏幕录制（ScreenCaptureKit 采系统声音要用）。
+    pub screen_recording: bool,
+}
+
+impl MediaPermissions {
+    pub fn microphone_ready(&self) -> bool {
+        self.microphone == "authorized"
+    }
+}
+
+/// 麦克风授权状态；用 AVFoundation 的 `AVCaptureDevice` 查询，不会弹授权框。
+#[cfg(target_os = "macos")]
+pub fn microphone_status() -> &'static str {
+    use objc2::msg_send;
+    use objc2::runtime::AnyClass;
+    use objc2_foundation::NSString;
+
+    // AVMediaTypeAudio 就是字符串 "soun"；框架没链接时类查不到，如实返回 unknown。
+    #[link(name = "AVFoundation", kind = "framework")]
+    extern "C" {}
+
+    let Some(class) = AnyClass::get(c"AVCaptureDevice") else {
+        return "unknown";
+    };
+    let media = NSString::from_str("soun");
+    // SAFETY: authorizationStatusForMediaType: 是类方法，参数为 NSString，返回 NSInteger。
+    let status: isize = unsafe { msg_send![class, authorizationStatusForMediaType: &*media] };
+    match status {
+        0 => "not-determined",
+        1 => "restricted",
+        2 => "denied",
+        3 => "authorized",
+        _ => "unknown",
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn microphone_status() -> &'static str {
+    "unknown"
+}
+
+/// 屏幕录制是否已授权（只查询，不弹框）。
+#[cfg(target_os = "macos")]
+pub fn screen_recording_allowed() -> bool {
+    core_graphics::access::ScreenCaptureAccess.preflight()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn screen_recording_allowed() -> bool {
+    true
+}
+
+/// 请求屏幕录制授权：系统会弹一次授权框，返回请求后的状态。
+///
+/// 首次调用会把这个进程加进「屏幕录制」列表，用户勾选后需要重启应用才生效。
+#[cfg(target_os = "macos")]
+pub fn request_screen_recording() -> bool {
+    core_graphics::access::ScreenCaptureAccess.request()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_screen_recording() -> bool {
+    true
+}
+
+/// 汇总采集权限。
+pub fn media_permissions() -> MediaPermissions {
+    MediaPermissions {
+        microphone: microphone_status().to_string(),
+        screen_recording: screen_recording_allowed(),
+    }
+}
+
+/// 采集权限的引导文案。
+pub fn media_guidance(permissions: &MediaPermissions) -> Vec<&'static str> {
+    let mut steps = Vec::new();
+    match permissions.microphone.as_str() {
+        "authorized" => {}
+        "not-determined" => steps.push("第一次开始记录时会弹出麦克风授权，点「允许」即可"),
+        "denied" | "restricted" => {
+            steps.push("在「系统设置 → 隐私与安全性 → 麦克风」里勾选会译")
+        }
+        _ => steps.push("查不到麦克风授权状态，开始记录时按提示授权"),
+    }
+    if !permissions.screen_recording {
+        steps.push("在「系统设置 → 隐私与安全性 → 屏幕录制」里勾选会译，然后重启会译");
+        steps.push("录屏授权前只能录麦克风，听不到电脑里的声音");
+    }
+    steps
+}
+
 /// 打开「系统设置 → 隐私与安全性」里的指定面板。
 #[cfg(target_os = "macos")]
 pub fn open_privacy_pane(pane: &str) -> Result<(), String> {
@@ -178,5 +275,41 @@ mod tests {
     fn permissions_probe_does_not_panic() {
         // 结果取决于本机授权状态，这里只保证调用安全。
         let _ = hotkey_permissions();
+    }
+
+    #[test]
+    fn media_guidance_names_missing_pieces() {
+        let granted = MediaPermissions {
+            microphone: "authorized".into(),
+            screen_recording: true,
+        };
+        assert!(media_guidance(&granted).is_empty());
+
+        let denied = MediaPermissions {
+            microphone: "denied".into(),
+            screen_recording: false,
+        };
+        let steps = media_guidance(&denied);
+        assert!(steps.iter().any(|step| step.contains("麦克风")));
+        assert!(steps.iter().any(|step| step.contains("屏幕录制")));
+
+        let pending = MediaPermissions {
+            microphone: "not-determined".into(),
+            screen_recording: true,
+        };
+        let steps = media_guidance(&pending);
+        assert_eq!(steps.len(), 1);
+        assert!(steps[0].contains("允许"));
+    }
+
+    #[test]
+    fn media_probe_reports_a_known_microphone_state() {
+        let permissions = media_permissions();
+        let known = ["authorized", "denied", "restricted", "not-determined", "unknown"];
+        assert!(
+            known.contains(&permissions.microphone.as_str()),
+            "未知的麦克风状态：{}",
+            permissions.microphone
+        );
     }
 }

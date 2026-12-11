@@ -480,6 +480,32 @@ fn open_privacy_settings(pane: String) -> Result<(), String> {
     huiyi_platform::open_privacy_pane(&pane)
 }
 
+/// 采集权限状态：麦克风与屏幕录制。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MediaPermissionStatus {
+    microphone: String,
+    screen_recording: bool,
+    guidance: Vec<&'static str>,
+}
+
+/// 麦克风与屏幕录制的授权情况，只查询不弹框。
+#[tauri::command]
+fn media_permissions() -> MediaPermissionStatus {
+    let permissions = huiyi_platform::media_permissions();
+    MediaPermissionStatus {
+        guidance: huiyi_platform::media_guidance(&permissions),
+        microphone: permissions.microphone,
+        screen_recording: permissions.screen_recording,
+    }
+}
+
+/// 请求屏幕录制授权：系统弹一次框，结果以系统为准（勾选后要重启才生效）。
+#[tauri::command]
+fn request_screen_permission() -> bool {
+    huiyi_platform::request_screen_recording()
+}
+
 /// 麦克风占用情况：谁在采集默认输入设备。
 #[tauri::command]
 fn mic_usage() -> huiyi_platform::MicUsage {
@@ -2957,6 +2983,8 @@ pub fn run() {
             meeting_apps,
             hotkey_status,
             open_privacy_settings,
+            media_permissions,
+            request_screen_permission,
             mic_usage,
             capture_snapshot,
             session_snapshot_data,

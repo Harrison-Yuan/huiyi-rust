@@ -12,6 +12,7 @@ import type {
   MeetingState,
   MeetingStatus,
   MicUsage,
+  MediaPermissionStatus,
   NoteTemplate,
   PairingApplied,
   PairingCode,
@@ -172,6 +173,8 @@ export const api = {
   hotkeyStatus: () => invoke<HotkeyStatus>("hotkey_status"),
   openPrivacySettings: (pane: string) =>
     invoke<void>("open_privacy_settings", { pane }),
+  mediaPermissions: () => invoke<MediaPermissionStatus>("media_permissions"),
+  requestScreenPermission: () => invoke<boolean>("request_screen_permission"),
   micUsage: () => invoke<MicUsage>("mic_usage"),
   captureSnapshot: () => invoke<SnapshotCreated>("capture_snapshot"),
   sessionSnapshotData: (sessionId: string, fileName: string) =>

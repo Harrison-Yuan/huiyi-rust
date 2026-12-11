@@ -430,6 +430,13 @@ export interface MicUsage {
   unknown: boolean;
 }
 
+export interface MediaPermissionStatus {
+  /** authorized / denied / restricted / not-determined / unknown */
+  microphone: string;
+  screenRecording: boolean;
+  guidance: string[];
+}
+
 export interface MeetingSnapshot {
   id: string;
   t: number;

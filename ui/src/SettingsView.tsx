@@ -9,6 +9,7 @@ import type {
   AudioDevices,
   GlossaryTerm,
   HotkeyStatus,
+  MediaPermissionStatus,
   MicUsage,
   NoteTemplate,
   PairingCode,
@@ -250,6 +251,8 @@ export function SettingsView(props: Props) {
         <SubtitleCard settings={settings} onChange={props.onChange} />
 
         <HotkeyCard />
+
+        <PermissionCard />
 
         <section className="card">
           <h2>纪要模板</h2>
@@ -563,9 +566,17 @@ export function SettingsView(props: Props) {
           </div>
 
           {!props.micInfo?.installed && (
-            <p className="hint">
-              安装 BlackHole 2ch 后，会议软件才能听到同传译文。
-            </p>
+            <>
+              <p className="hint">
+                安装 BlackHole 2ch 后，会议软件才能听到同传译文。
+              </p>
+              <ol className="guide-list">
+                <li>点「打开 BlackHole 下载页」，下载 BlackHole 2ch 的 .pkg</li>
+                <li>双击安装包，安装器会要求输入管理员密码（需要管理员账号）</li>
+                <li>装完回到这里点「重新检测」，再点「切换默认输入」</li>
+                <li>在会议软件里把麦克风选成 BlackHole 2ch</li>
+              </ol>
+            </>
           )}
           {props.micInfo?.installed && !props.micInfo.switchTool && (
             <p className="hint">
@@ -1420,6 +1431,124 @@ function HotkeyCard() {
         macOS 没有公开接口说明具体是哪个进程在采集，这里用「设备正在被采集 +
         会议应用是 CoreAudio 客户端」推断，仅供参考。
       </p>
+      {error && <p className="error-text">{error}</p>}
+    </section>
+  );
+}
+
+const MIC_LABELS: Record<string, string> = {
+  authorized: "已授权",
+  denied: "已拒绝",
+  restricted: "受限",
+  "not-determined": "未决定",
+  unknown: "未知",
+};
+
+const PANE_MICROPHONE = "com.apple.preference.security?Privacy_Microphone";
+const PANE_SCREEN_RECORDING = "com.apple.preference.security?Privacy_ScreenCapture";
+
+// 采集权限：麦克风与屏幕录制，只查询不弹框；「请求授权」才会让系统弹一次。
+function PermissionCard() {
+  const [status, setStatus] = useState<MediaPermissionStatus | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = async () => {
+    setError(null);
+    try {
+      setStatus(await api.mediaPermissions());
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const openPane = async (pane: string) => {
+    setError(null);
+    try {
+      await api.openPrivacySettings(pane);
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  const requestScreen = async () => {
+    setError(null);
+    setMessage(null);
+    try {
+      const granted = await api.requestScreenPermission();
+      setMessage(
+        granted
+          ? "屏幕录制已授权"
+          : "请在弹出的系统提示里点「打开系统设置」，勾选会译后重启应用",
+      );
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    }
+  };
+
+  const micLabel = status ? (MIC_LABELS[status.microphone] ?? status.microphone) : "检测中…";
+  const screenLabel = status
+    ? status.screenRecording
+      ? "已授权"
+      : "未授权"
+    : "检测中…";
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>隐私权限</h2>
+        <span className="pill">
+          麦克风 {micLabel} · 屏幕录制 {screenLabel}
+        </span>
+      </div>
+      <p className="muted">
+        麦克风用来听自己说话；电脑里的声音靠 ScreenCaptureKit 采集，需要「屏幕录制」授权。
+        只查询当前状态，不会主动弹框。
+      </p>
+
+      <div className="status-row">
+        <span>麦克风</span>
+        <span className="pill">{micLabel}</span>
+      </div>
+      <div className="status-row">
+        <span>屏幕录制</span>
+        <span className="pill">{screenLabel}</span>
+      </div>
+
+      {status && status.guidance.length > 0 && (
+        <ol className="guide-list">
+          {status.guidance.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+      )}
+
+      <div className="button-row">
+        {status && !status.screenRecording && (
+          <button className="primary" onClick={() => void requestScreen()}>
+            请求屏幕录制授权
+          </button>
+        )}
+        <button className="ghost" onClick={() => void openPane(PANE_MICROPHONE)}>
+          打开麦克风设置
+        </button>
+        <button
+          className="ghost"
+          onClick={() => void openPane(PANE_SCREEN_RECORDING)}
+        >
+          打开屏幕录制设置
+        </button>
+        <button className="ghost" onClick={() => void refresh()}>
+          重新检测
+        </button>
+      </div>
+
+      {message && <p className="hint">{message}</p>}
       {error && <p className="error-text">{error}</p>}
     </section>
   );

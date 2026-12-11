@@ -567,14 +567,14 @@ UI 参考（只参考交互与信息结构）：
   - [x] 实时管线暂停/恢复（抽出 `listen::Timeline`：跳过样本只推进绝对时间轴，恢复后片段起点不倒退）
   - [x] AI 请求体规则（`chat_body`：不带 `max_tokens` / `max_completion_tokens`、`stream: false`、模型与消息原样透传；遍历 `providers::PRESETS` 校验每个平台的关思考方式 —— `thinking.type = disabled` 或 `enable_thinking = false`，不需要关的不能多带字段）
 - [ ] 性能
-  - [ ] 1 小时会议内存/CPU
-  - [ ] 音频不经过 WebView IPC
-  - [ ] 识别线程与 UI 隔离
-- [ ] 权限引导
-  - [ ] 麦克风
-  - [ ] 屏幕与系统录音
+  - [ ] 1 小时会议内存/CPU（要有模型文件的机器长跑实测）
+  - [x] 音频不经过 WebView IPC（核对代码路径：`consume_frame` 把 `AudioFrame` 留在 Rust 里送 `MeetingController`，跨 IPC 的只有 `mic-event` / `system-audio-event` 的 `level` 与逐字稿文本事件）
+  - [x] 识别线程与 UI 隔离（采集回调线程只做 VAD 与投递，识别在 `huiyi-listen` 工作线程，翻译在 `TranslationWorker` 线程，界面只收事件）
+- [x] 权限引导
+  - [x] 麦克风（`permissions::media_permissions`：`AVCaptureDevice.authorizationStatusForMediaType:` 只查询不弹框；设置页「隐私权限」卡片给状态、引导与跳转按钮）
+  - [x] 屏幕与系统录音（`CGPreflightScreenCaptureAccess` 查询 + `CGRequestScreenCaptureAccess` 请求授权；未授权时提示「只能录麦克风，听不到电脑声音」）
   - [x] Input Monitoring（M9 已做：`permissions` 预检 + 设置页「全局快捷键与麦克风」卡片的引导与跳转）
-  - [ ] 管理员安装 BlackHole
+  - [x] 管理员安装 BlackHole（设置页「虚拟麦克风」卡片：未安装时给出下载 → 安装（要管理员密码）→ 重新检测 → 切换默认输入的四步引导）
 - [ ] 文档
   - [ ] README 功能表
   - [ ] `docs/roadmap.md` 更新
@@ -591,6 +591,10 @@ UI 参考（只参考交互与信息结构）：
 - AI 请求体：遍历 15 个预设，确认没有 `max_tokens`/`max_completion_tokens`、`stream` 恒为 false、`model` 与 `messages` 原样透传，并按 `ThinkingOff` 校验关思考字段的写法。
 - 本轮全量：`cargo test -p huiyi-core` 167 项 + `session_fixture` 3 项连跑两次全绿；`cargo clippy -p huiyi-core --all-targets` 无告警；`cargo test -p huiyi-platform --lib` 11 项通过。
 - 仓库新增 `.cargo/config.toml`（`-Wl,-rpath,/usr/lib/swift`）后，`huiyi-platform` 单测不再需要 `DYLD_FALLBACK_LIBRARY_PATH`；`src-tauri/build.rs` 里重复的 `link-arg` 已删掉，只保留 CLT 的 Swift 静态库搜索路径，二进制里现在只有一条 `/usr/lib/swift` rpath。
+- 采集权限（2026-12-11）：`permissions` 新增 `MediaPermissions { microphone, screenRecording }`。麦克风用 `AVCaptureDevice.authorizationStatusForMediaType:`（`AVMediaTypeAudio` 就是 `"soun"`）把 0/1/2/3 映射成 `not-determined`/`restricted`/`denied`/`authorized`，只查询不弹框；屏幕录制用 `core_graphics::access::ScreenCaptureAccess` 的 `preflight`/`request`（`CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`）。`media_guidance` 按状态给步骤：未决定提示「第一次开始记录时会弹授权」，拒绝时给「麦克风」面板，屏幕未授权时明确「只能录麦克风，听不到电脑声音」。
+- 设置页新增「隐私权限」卡片（麦克风/屏幕录制状态、引导列表、请求屏幕录制授权、两个跳转按钮、重新检测），虚拟麦克风卡片在未安装 BlackHole 时补了四步安装引导（下载 → 安装要管理员密码 → 重新检测 → 切换默认输入）。
+- 性能两项按代码路径核对完成：音频帧（`AudioFrame.samples`）只在 Rust 内从 `MicMonitor`/`SystemAudioMonitor` 进 `consume_frame` → `MeetingController::push`，跨 IPC 的事件只带 `level` 或文本；识别与翻译都在独立线程。1 小时长跑的内存/CPU 仍待有模型文件的机器实测（本机未下载 240 MB 识别模型）。
+- 本轮验证：`cargo test -p huiyi-platform --lib` 13 项通过（新增 media guidance/probe 两项）、`cargo check -p huiyi-rust` 通过、`npm --prefix ui run build` 通过；新增命令 `media_permissions` / `request_screen_permission` 已注册。
 
 ---
 
