@@ -1002,9 +1002,10 @@ fn stop_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Str
             "会议已保存",
             &format!("{} · {} 句", finished.display_title(), finished.lines.len()),
         );
-        spawn_rediarize(&app, &state, finished.clone());
-        spawn_notes(&app, &state, finished);
-        spawn_auto_sync(&app);
+        if !spawn_rediarize(&app, &state, finished.clone()) {
+            spawn_notes(&app, &state, finished);
+            spawn_auto_sync(&app);
+        }
     }
     Ok(saved)
 }
@@ -1034,152 +1035,195 @@ fn notes_setup(
 /// 纪要与整场分人都会在会后改同一份 `session.json`；串行写，避免互相覆盖。
 static SESSION_WRITE: Mutex<()> = Mutex::new(());
 
+/// 会后整场分人的一次性工作；会议结束时从设置里抓一份快照。
+struct RediarizeJob {
+    sessions: std::path::PathBuf,
+    folder: std::path::PathBuf,
+    cache: std::path::PathBuf,
+    glossary: Option<std::path::PathBuf>,
+    model: AsrModel,
+    language: String,
+    mirror: bool,
+    translate: bool,
+    preference: String,
+    dst_lang: String,
+    ai: Option<AiConfig>,
+}
+
 /// 会后整场重新分人：pyannote 分段 + 声纹聚类，把发言人重标一遍，
 /// 两个人连着说、VAD 并成一句的在换人处切开重识别。
 ///
-/// 只有保留录音的会议才能做；模型没就绪时安静跳过，不打扰用户。
-fn spawn_rediarize(app: &AppHandle, state: &AppState, session: Session) {
+/// 只有保留录音、开着声纹分人、模型就绪的会议才做。接管成功返回 true，此时
+/// 纪要与云同步由这个线程收尾——重标过发言人的逐字稿才是纪要该看的版本。
+fn spawn_rediarize(app: &AppHandle, state: &AppState, session: Session) -> bool {
     if !session.has_audio {
-        return;
+        return false;
     }
     let settings = match state.settings.lock() {
         Ok(settings) => settings.clone(),
-        Err(_) => return,
+        Err(_) => return false,
     };
     if !settings.speaker_voices {
-        return;
+        return false;
     }
     if !session.lines.iter().any(|line| line.speaker == "them") {
-        return;
+        return false;
     }
     let models = ModelStore::from_paths();
     let model = AsrModel::parse(&settings.asr_model);
     if !models.is_ready(model) || !models.is_speaker_ready() {
         huiyi_core::log::debug("rediarize: 识别或声纹模型未就绪，跳过");
-        return;
+        return false;
     }
-    let sessions = state.paths.sessions();
-    let folder = state.paths.session_folder(&session.id);
-    let cache = state.paths.local.join("cache").join("audio");
-    let mirror = settings.china_mirror;
-    let language = settings.asr_language.trim().to_string();
-    let translate = settings.translation_on;
-    let preference = settings.machine_translator.clone();
-    let ai = settings.active_provider().map(|provider| AiConfig {
-        provider: provider.clone(),
-        key: state.keys.read(&provider.id).ok().flatten(),
-    });
-    let dst_lang = if settings.target.eq_ignore_ascii_case("auto") {
-        "zh-CN".to_string()
-    } else {
-        settings.target.clone()
+    let job = RediarizeJob {
+        sessions: state.paths.sessions(),
+        folder: state.paths.session_folder(&session.id),
+        cache: state.paths.local.join("cache").join("audio"),
+        glossary: settings
+            .glossary_on
+            .then(|| glossary_file(state))
+            .filter(|path| path.exists()),
+        model,
+        language: settings.asr_language.trim().to_string(),
+        mirror: settings.china_mirror,
+        translate: settings.translation_on,
+        preference: settings.machine_translator.clone(),
+        dst_lang: if settings.target.eq_ignore_ascii_case("auto") {
+            "zh-CN".to_string()
+        } else {
+            settings.target.clone()
+        },
+        ai: settings.active_provider().map(|provider| AiConfig {
+            provider: provider.clone(),
+            key: state.keys.read(&provider.id).ok().flatten(),
+        }),
     };
     let handle = app.clone();
-    let session_id = session.id.clone();
     let _ = std::thread::Builder::new()
         .name("huiyi-rediarize".into())
         .spawn(move || {
-            if !models.is_diarization_ready() {
-                if let Err(error) = models.ensure_diarization(mirror, &mut |_, _| {}) {
-                    huiyi_core::log::debug(format!("rediarize: 分段模型下载失败 ({error})"));
-                    return;
-                }
-            }
-            let Some(audio) = record::find_audio(&folder) else {
-                return;
-            };
-            let (samples, rate) = match record::audio_pcm(&audio, &cache) {
-                Ok(pair) => pair,
-                Err(error) => {
-                    huiyi_core::log::debug(format!("rediarize: 读取录音失败 ({error})"));
-                    return;
-                }
-            };
-            if rate != huiyi_core::asr::SAMPLE_RATE {
-                huiyi_core::log::debug(format!("rediarize: 录音采样率是 {rate} Hz，跳过"));
-                return;
-            }
-            let hint = if language.eq_ignore_ascii_case("auto") {
-                None
-            } else {
-                Some(language.as_str())
-            };
-            let recognizer = match huiyi_core::asr::Recognizer::create(&models, model, 4, hint) {
-                Ok(recognizer) => recognizer,
-                Err(error) => {
-                    huiyi_core::log::debug(format!("rediarize: 识别模型加载失败 ({error})"));
-                    return;
-                }
-            };
-            let mut recognize = |pcm: &[f32]| {
-                let recognized = recognizer.recognize(pcm);
-                (recognized.text, recognized.lang)
-            };
-            let (mut lines, report) =
-                match huiyi_core::rediarize::run(&models, &samples, &session.lines, &mut recognize) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        huiyi_core::log::debug(format!("rediarize: 失败 ({error})"));
-                        return;
-                    }
-                };
-            if report.changed == 0 && report.split == 0 {
-                return;
-            }
-            // 切开重识别的句子还没有译文；开会时开着翻译就补上。
-            if translate {
-                let translator = Translator::new(preference, ai);
-                for line in lines.iter_mut() {
-                    if line.speaker != "them" || line.dst.is_some() || line.src.trim().is_empty() {
-                        continue;
-                    }
-                    let source = if line.src_lang.trim().is_empty() {
-                        "auto"
-                    } else {
-                        line.src_lang.as_str()
-                    };
-                    if huiyi_core::translate::same_language(source, &dst_lang) {
-                        continue;
-                    }
-                    let text = translator.translate(
-                        &line.src,
-                        source,
-                        &dst_lang,
-                        Kind::Sentence,
-                        None,
-                    );
-                    if let Some(text) = text {
-                        line.dst = Some(text);
-                    }
-                }
-            }
-            let store = match SessionStore::open(sessions) {
-                Ok(store) => store,
-                Err(error) => {
-                    huiyi_core::log::debug(format!("rediarize: 打开会议库失败 ({error})"));
-                    return;
-                }
-            };
-            let speakers = report.speakers;
-            let _writing = SESSION_WRITE.lock();
-            let mut latest = store.get(&session_id).cloned().unwrap_or(session);
-            latest.lines = lines;
-            if let Err(error) = store.save(&latest) {
-                huiyi_core::log::debug(format!("rediarize: 保存失败 ({error})"));
-                return;
-            }
-            huiyi_core::log::debug(format!(
-                "rediarize: {} 个声音，改号 {} 句，切开 {} 句",
-                speakers, report.changed, report.split
-            ));
-            let _ = handle.emit(
-                "rediarized",
-                RediarizedPayload {
-                    session_id,
-                    speakers,
-                },
-            );
+            let done = rediarize_meeting(&handle, &models, job, session);
+            let state = handle.state::<AppState>();
+            spawn_notes(&handle, &state, done);
+            spawn_auto_sync(&handle);
         });
+    true
+}
+
+/// 跑整场分人并落盘；任何一步不顺利都返回原样会议，让纪要照常生成。
+fn rediarize_meeting(
+    app: &AppHandle,
+    models: &ModelStore,
+    job: RediarizeJob,
+    session: Session,
+) -> Session {
+    if !models.is_diarization_ready() {
+        if let Err(error) = models.ensure_diarization(job.mirror, &mut |_, _| {}) {
+            huiyi_core::log::debug(format!("rediarize: 分段模型下载失败 ({error})"));
+            return session;
+        }
+    }
+    let Some(audio) = record::find_audio(&job.folder) else {
+        return session;
+    };
+    let (samples, rate) = match record::audio_pcm(&audio, &job.cache) {
+        Ok(pair) => pair,
+        Err(error) => {
+            huiyi_core::log::debug(format!("rediarize: 读取录音失败 ({error})"));
+            return session;
+        }
+    };
+    if rate != huiyi_core::asr::SAMPLE_RATE {
+        huiyi_core::log::debug(format!("rediarize: 录音采样率是 {rate} Hz，跳过"));
+        return session;
+    }
+    let hint = if job.language.eq_ignore_ascii_case("auto") {
+        None
+    } else {
+        Some(job.language.as_str())
+    };
+    let recognizer = match huiyi_core::asr::Recognizer::create(models, job.model, 4, hint) {
+        Ok(recognizer) => recognizer,
+        Err(error) => {
+            huiyi_core::log::debug(format!("rediarize: 识别模型加载失败 ({error})"));
+            return session;
+        }
+    };
+    let glossary = job.glossary.as_deref().map(huiyi_core::glossary::Glossary::load);
+    let mut recognize = |pcm: &[f32]| {
+        let recognized = recognizer.recognize(pcm);
+        (recognized.text, recognized.lang)
+    };
+    let (mut lines, report) = match huiyi_core::rediarize::run(
+        models,
+        &samples,
+        &session.lines,
+        glossary.as_ref(),
+        &mut recognize,
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            huiyi_core::log::debug(format!("rediarize: 失败 ({error})"));
+            return session;
+        }
+    };
+    if report.changed == 0 && report.split == 0 {
+        return session;
+    }
+    // 切开重识别的句子还没有译文；只补新切出来的行，会中失败的旧行不动。
+    if job.translate {
+        let before: std::collections::HashSet<String> =
+            session.lines.iter().map(|line| line.id.clone()).collect();
+        let translator = Translator::new(job.preference, job.ai);
+        for line in lines.iter_mut() {
+            if line.speaker != "them" || before.contains(&line.id) || line.src.trim().is_empty() {
+                continue;
+            }
+            let source = if line.src_lang.trim().is_empty() {
+                "auto"
+            } else {
+                line.src_lang.as_str()
+            };
+            if huiyi_core::translate::same_language(source, &job.dst_lang) {
+                continue;
+            }
+            if let Some(text) =
+                translator.translate(&line.src, source, &job.dst_lang, Kind::Sentence, None)
+            {
+                line.dst = Some(text);
+            }
+        }
+    }
+    let store = match SessionStore::open(job.sessions) {
+        Ok(store) => store,
+        Err(error) => {
+            huiyi_core::log::debug(format!("rediarize: 打开会议库失败 ({error})"));
+            return session;
+        }
+    };
+    let speakers = report.speakers;
+    let session_id = session.id.clone();
+    let _writing = SESSION_WRITE.lock();
+    let mut latest = store.get(&session_id).cloned().unwrap_or(session);
+    latest.lines = lines;
+    let saved = store.save(&latest).map_err(|error| error.to_string());
+    drop(_writing);
+    if let Err(error) = saved {
+        huiyi_core::log::debug(format!("rediarize: 保存失败 ({error})"));
+        return latest;
+    }
+    huiyi_core::log::debug(format!(
+        "rediarize: {} 个声音，改号 {} 句，切开 {} 句",
+        speakers, report.changed, report.split
+    ));
+    let _ = app.emit(
+        "rediarized",
+        RediarizedPayload {
+            session_id,
+            speakers,
+        },
+    );
+    latest
 }
 
 /// 会议结束、记录落盘后在后台生成纪要；没有 AI 服务或没有逐字稿时跳过。

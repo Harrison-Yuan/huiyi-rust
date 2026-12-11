@@ -85,6 +85,7 @@ fn print_usage() {
   huiyi-cli export <id> [--format md|txt|srt|srt-source|vtt] [--out <path>]
       导出会议记录；默认写到「下载」文件夹
   huiyi-cli rediarize <id> [--model <id>] [--threads <n>] [--official] [--no-download]
+                      [--glossary]
       整场重新分人：重标发言人，并把两个人连着说的句子切开重新识别（要本地录音）
   huiyi-cli translate <text> [--source <code>] [--target <code>] [--engine <id>]
       用免费机器翻译翻译一段文字；engine 为 auto 或 transmart/volcengine/google/yandex/bing
@@ -684,13 +685,17 @@ fn cmd_rediarize(args: &[String]) -> Result<(), String> {
     ensure_models(&store, &options)?;
     let recognizer = Recognizer::create(&store, options.model, options.threads, None)
         .map_err(|error| error.to_string())?;
+    let glossary = options.glossary.then(|| {
+        huiyi_core::glossary::Glossary::load(&huiyi_core::glossary::file_in(&paths::paths().roaming))
+    });
     let started = Instant::now();
     let mut recognize = |pcm: &[f32]| {
         let recognized = recognizer.recognize(pcm);
         (recognized.text, recognized.lang)
     };
-    let (lines, report) = huiyi_core::rediarize::run(&store, &samples, &session.lines, &mut recognize)
-        .map_err(|error| error.to_string())?;
+    let (lines, report) =
+        huiyi_core::rediarize::run(&store, &samples, &session.lines, glossary.as_ref(), &mut recognize)
+            .map_err(|error| error.to_string())?;
     session.lines = lines;
     sessions
         .save(&session)

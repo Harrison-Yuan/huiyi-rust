@@ -4,6 +4,7 @@
 
 use crate::asr::SAMPLE_RATE;
 use crate::error::{CoreError, Result};
+use crate::glossary::Glossary;
 use crate::models::ModelStore;
 use crate::session::{new_line_id, TranscriptLine};
 use sherpa_onnx::{
@@ -186,8 +187,12 @@ fn split_parts(line: &TranscriptLine, turns: &[Turn]) -> Option<Vec<(f64, f64, i
     }
     let mut parts: Vec<(f64, f64, i32)> = Vec::new();
     for turn in turns {
-        let from = turn.start.max(start);
         let to = turn.end.min(end);
+        // 整场片段会重叠（抢话、语气词），重叠部分切给后一个说话人。
+        let from = turn
+            .start
+            .max(start)
+            .max(parts.last().map(|last| last.1).unwrap_or(0.0));
         if to - from <= 0.1 {
             continue;
         }
@@ -243,11 +248,13 @@ fn split_parts(line: &TranscriptLine, turns: &[Turn]) -> Option<Vec<(f64, f64, i
 
 /// 整场重新分人：重标发言人；两人连着说的句子切开后重新识别。
 ///
-/// `recognize` 把一段 16 kHz 样本变成（文字，语言）。
+/// `recognize` 把一段 16 kHz 样本变成（文字，语言）；`glossary` 给出时对切开的
+/// 新句子重做词库纠正（整行原样保留的行不动，会中已经纠过）。
 pub fn run(
     store: &ModelStore,
     samples: &[f32],
     lines: &[TranscriptLine],
+    glossary: Option<&Glossary>,
     recognize: &mut dyn FnMut(&[f32]) -> (String, String),
 ) -> Result<(Vec<TranscriptLine>, Report)> {
     let live: HashSet<i32> = lines
@@ -261,31 +268,54 @@ pub fn run(
         return Err(CoreError::Message("整场分人没有找到发言片段".into()));
     }
     let mapping = map_lines(&turns, lines);
+    let (out, split) = rebuild(lines, &turns, &mapping, samples, glossary, recognize);
+    Ok((
+        out,
+        Report {
+            speakers: mapping.speakers,
+            changed: mapping.changed,
+            split,
+        },
+    ))
+}
+
+/// 按整场结果重写逐字稿：改声纹编号，两人连着的句子切开重识别。
+///
+/// 切开要认账：只切出一段时说明重识别没成功，原行必须原样留着，
+/// 否则逐字稿里会多出重复内容。
+fn rebuild(
+    lines: &[TranscriptLine],
+    turns: &[Turn],
+    mapping: &Mapping,
+    samples: &[f32],
+    glossary: Option<&Glossary>,
+    recognize: &mut dyn FnMut(&[f32]) -> (String, String),
+) -> (Vec<TranscriptLine>, usize) {
     let rate = SAMPLE_RATE as f64;
     let mut out = Vec::with_capacity(lines.len());
-    let mut report = Report {
-        speakers: mapping.speakers,
-        changed: mapping.changed,
-        split: 0,
-    };
+    let mut split = 0;
     for line in lines {
         if line.speaker != "them" {
             out.push(line.clone());
             continue;
         }
-        if let Some(parts) = split_parts(line, &turns) {
-            let mut made = 0;
+        if let Some(parts) = split_parts(line, turns) {
+            let mut made: Vec<TranscriptLine> = Vec::with_capacity(parts.len());
             for (start_at, to, speaker) in parts {
                 let from = (start_at * rate) as usize;
-                let to = ((to * rate) as usize).min(samples.len());
-                if from >= to {
+                let until = ((to * rate) as usize).min(samples.len());
+                if from >= until {
                     continue;
                 }
-                let (text, lang) = recognize(&samples[from..to]);
+                let (text, lang) = recognize(&samples[from..until]);
+                let (text, fixes) = match glossary {
+                    Some(glossary) => glossary.apply(&text),
+                    None => (text, Vec::new()),
+                };
                 if text.trim().is_empty() {
                     continue;
                 }
-                out.push(TranscriptLine {
+                made.push(TranscriptLine {
                     id: new_line_id(),
                     t: round2(start_at),
                     speaker: line.speaker.clone(),
@@ -298,17 +328,18 @@ pub fn run(
                     },
                     dst_lang: line.dst_lang.clone(),
                     voice: mapping.voice_of.get(&speaker).copied(),
-                    end: Some(round2(to as f64 / rate)),
-                    fixes: None,
+                    end: Some(round2(until as f64 / rate)),
+                    fixes: (!fixes.is_empty()).then_some(fixes),
                     starred: None,
                 });
-                made += 1;
             }
-            if made >= 2 {
-                report.split += 1;
+            if made.len() >= 2 {
+                // 标星跟着第一段走，用户标的重点不会丢。
+                made[0].starred = line.starred;
+                split += 1;
+                out.extend(made);
                 continue;
             }
-            // 切开后识别不出东西：保留整行，只换标签。
         }
         let mut line = line.clone();
         if let Some(voice) = mapping
@@ -320,7 +351,7 @@ pub fn run(
         }
         out.push(line);
     }
-    Ok((out, report))
+    (out, split)
 }
 
 fn round2(value: f64) -> f64 {
@@ -433,7 +464,90 @@ mod tests {
                 speaker: 0,
             },
         ];
-        // 同一个人连着的两段先合并，插话太短也并进去，最后不切。
+        // 并掉插话后，原本被隔开的同一个人可能又挨在一起。
         assert_eq!(split_parts(&line, &turns), None);
+    }
+
+    fn mapping() -> Mapping {
+        let mut voice_of: HashMap<i32, i32> = HashMap::new();
+        voice_of.insert(0, 0);
+        voice_of.insert(1, 1);
+        Mapping {
+            found: HashMap::new(),
+            voice_of,
+            speakers: 2,
+            changed: 0,
+        }
+    }
+
+    fn split_turns() -> Vec<Turn> {
+        vec![
+            Turn {
+                start: 0.0,
+                end: 4.0,
+                speaker: 0,
+            },
+            Turn {
+                start: 4.0,
+                end: 10.0,
+                speaker: 1,
+            },
+        ]
+    }
+
+    #[test]
+    fn a_split_that_yields_one_part_keeps_the_line_whole() {
+        // 后一段重识别失败时只有一段可用：原行必须原样留着，不能多出重复内容。
+        let lines = [line("l1", 0.0, 10.0, Some(0))];
+        let samples = vec![0.1; 10 * SAMPLE_RATE as usize];
+        let mut recognize = |pcm: &[f32]| {
+            if pcm.len() < 4 * SAMPLE_RATE as usize {
+                ("前半句".into(), "zh-CN".into())
+            } else {
+                (String::new(), String::new())
+            }
+        };
+        let (out, split) = rebuild(
+            &lines,
+            &split_turns(),
+            &mapping(),
+            &samples,
+            None,
+            &mut recognize,
+        );
+        assert_eq!(split, 0);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].src, "x");
+        assert_eq!(out[0].id, "l1");
+    }
+
+    #[test]
+    fn a_real_split_marks_both_parts_and_keeps_the_star() {
+        let mut line = line("l1", 0.0, 10.0, Some(0));
+        line.starred = Some(true);
+        let samples = vec![0.1; 10 * SAMPLE_RATE as usize];
+        let mut recognize = |pcm: &[f32]| {
+            let label = if pcm.len() < 4 * SAMPLE_RATE as usize {
+                "前半句"
+            } else {
+                "后半句"
+            };
+            (label.to_string(), "zh-CN".to_string())
+        };
+        let (out, split) = rebuild(
+            std::slice::from_ref(&line),
+            &split_turns(),
+            &mapping(),
+            &samples,
+            None,
+            &mut recognize,
+        );
+        assert_eq!(split, 1);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].voice, Some(0));
+        assert_eq!(out[1].voice, Some(1));
+        assert_eq!(out[0].starred, Some(true));
+        assert_eq!(out[1].starred, None);
+        assert!((out[1].t - 4.0).abs() < 0.01);
     }
 }

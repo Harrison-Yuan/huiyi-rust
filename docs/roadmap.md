@@ -426,8 +426,9 @@ UI 参考（只参考交互与信息结构）：
 
 - 会后整场重新分人：新增 `rediarize`（pyannote 3.0 分段 + CAM++ 全剧聚类），方向与在线编号一致时沿用，没对上的给新编号；两人连着说被 VAD 并成一句的，按换人点切开重识别，切出来的句子补翻译。在线链路同时补了句内换人切分（`find_changes`：切点左右各 0.8 秒声纹相似度低于 0.45 且低于本句中位数的 0.55 倍才切）。
 - 真实 TTS 样本（`ab.wav`，Tingting / Reed 两位说话人各 3 句、两人之间没有停顿）实测：在线把 3 句并成 1 句的地方切成 6 句，声纹 `0/1` 正确，第二段开口的「我这边」不再丢；`huiyi-cli rediarize` 对同一场录音重跑，同样切成 6 句、`voice=0/1` 正确。
-- App 在开启「保留录音」且开着声纹分人时，会议结束自动在后台重算，完成推 `rediarized` 事件刷新详情；整场分人与纪要串行写 `session.json`，互不覆盖。10 分钟录音整场重分人 107.6 秒（debug，约 5.6 倍实时）。
-- `cargo test --workspace`（183 + 3 + 13）、clippy（改动文件无告警）、`npm --prefix ui run build`、`cargo tauri build --debug --bundles app` 通过；`.app` 启动、单实例、`quit` 后进程归零已确认。App 内自动重分人需实机跑一场开会 + 保留录音确认。
+- App 在开启「保留录音」且开着声纹分人时，会议结束自动在后台重算，完成推 `rediarized` 事件刷新详情；整场分人与纪要串行写 `session.json`，互不覆盖。纪要与云同步改由整场分人线程收尾，看的是重标过发言人的逐字稿（代价：纪要晚 1～2 分钟）。10 分钟录音整场重分人 107.6 秒（debug，约 5.6 倍实时）。
+- 修掉三处：切开后只认出一段时会同时留下新行和原行（逐字稿出现重复内容），改成不认账就整行原样保留；切出来的新句子没走词库纠正，现在按设置重做并记 `fixes`；整场片段重叠（抢话）导致切出的区间互相覆盖，改成后一个说话人拿重叠部分。用户标星改为跟着切开后的第一段走。
+- `cargo test --workspace`（185 + 3 + 13）、clippy（改动文件无告警）、`npm --prefix ui run build`、`cargo tauri build --debug --bundles app` 通过；`.app` 启动、单实例、`quit` 后进程归零已确认。App 内自动重分人需实机跑一场开会 + 保留录音确认。
 
 参考：`Speakers.cs`、`Rediarizer.cs`、`Glossary.cs`、`HeardText.cs`、`NoteTemplates.cs`、`SessionSearch.cs`、`SessionOrganization.cs`、`TodoCenter.cs`。
 
