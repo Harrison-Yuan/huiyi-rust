@@ -44,17 +44,26 @@
 ## 开发
 
 ```bash
-cd ui && npm install
-cd .. && ./scripts/cargo-macos.sh check --workspace
-./scripts/cargo-macos.sh test --workspace
-npm --prefix ui run dev
+pnpm install          # 根目录：Tauri CLI
+npm --prefix ui install
+pnpm dev              # 启动 Vite + 编译 Rust + 打开窗口
 ```
 
-运行桌面应用：
+前端单独调试、后端单独运行（两条终端）：
 
 ```bash
+npm --prefix ui run dev
 ./scripts/cargo-macos.sh run -p huiyi-rust
 ```
+
+检查与测试：
+
+```bash
+./scripts/cargo-macos.sh check --workspace
+./scripts/cargo-macos.sh test --workspace
+```
+
+`./scripts/cargo-macos.sh` 会补 Swift 兼容库搜索路径；`.cargo/config.toml` 里已经补了 `/usr/lib/swift` 的 rpath，一般 `cargo` 直接跑也可以。
 
 不打开界面的离线识别（CLI）：
 

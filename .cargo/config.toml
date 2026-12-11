@@ -1,0 +1,5 @@
+# macOS 的 Swift 运行时（libswift_Concurrency 等）只在 dyld 共享缓存里，
+# 磁盘上没有对应文件；screencapturekit 的 Swift 桥接以 @rpath 形式引用它，
+# 需要在链接时补上系统 rpath，否则开发模式启动会 dyld: Library not loaded。
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,/usr/lib/swift"]
