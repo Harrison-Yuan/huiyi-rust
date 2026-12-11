@@ -12,6 +12,7 @@ import type {
   AppSettings,
   AudioDevices,
   GlossaryTerm,
+  LiveNotesPayload,
   MeetingEndedPayload,
   MeetingApp,
   MeetingStartedPayload,
@@ -19,6 +20,7 @@ import type {
   MeetingStatus,
   MicPayload,
   MicUser,
+  MeetingNotes,
   NoteTemplate,
   NotesReadyPayload,
   PartialLine,
@@ -95,6 +97,7 @@ export function App() {
   });
   const [meetingElapsed, setMeetingElapsed] = useState(0);
   const [meetingLines, setMeetingLines] = useState<TranscriptLine[]>([]);
+  const [liveNotes, setLiveNotes] = useState<MeetingNotes | null>(null);
   const [partials, setPartials] = useState<PartialLine[]>([]);
   const [meetingBusy, setMeetingBusy] = useState(false);
   const [meetingError, setMeetingError] = useState<string | null>(null);
@@ -267,6 +270,7 @@ export function App() {
         }));
         setMeetingLines([]);
         setPartials([]);
+        setLiveNotes(null);
         setSnapshots([]);
         setMeetingElapsed(0);
         setMeetingError(null);
@@ -299,6 +303,11 @@ export function App() {
       }),
     );
     add(
+      listen<LiveNotesPayload>("notes-live", (event) => {
+        setLiveNotes(event.payload.notes);
+      }),
+    );
+    add(
       listen<MeetingEndedPayload>("meeting-ended", () => {
         setPartials([]);
         setSnapshots([]);
@@ -323,6 +332,7 @@ export function App() {
               setSession((previous) =>
                 previous && previous.id === sessionId ? latest : previous,
               );
+              setLiveNotes(latest.notes ?? null);
             }
           })
           .catch(() => {});
@@ -1160,6 +1170,7 @@ export function App() {
             elapsed={meetingElapsed}
             micEnabled={meeting.micEnabled}
             lines={meetingLines}
+            notes={liveNotes}
             partials={partials}
             snapshots={snapshots}
             snapshotBusy={snapshotBusy}

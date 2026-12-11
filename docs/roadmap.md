@@ -296,10 +296,10 @@ UI 参考（只参考交互与信息结构）：
   - [x] 议题、结论、待办、术语
   - [x] 会后完整版（会议结束后台生成并写回 `session.json`）
   - [x] 15 个模板与自定义模板（M6：`templates.rs` 15 个内置 + `save_template` 自定义）
-  - [ ] 实时纪要节流（约 45 秒）（未实现：`live_notes` 设置项还在，但会中没有滚动生成纪要）
-  - [ ] 超长会议分块生成与合并（未实现：整场逐字稿一次请求，超长时可能被截断）
+  - [x] 实时纪要节流（`src-tauri` 的 `spawn_live_notes`：开始时起后台线程，每 5 秒检查，约 45 秒把新逐字稿并入上一版纪要；首版三句或 20 秒先出一版；失败按 90/180/300 秒退避；尊重设置里的 `live_notes`，关掉就只在会后生成）
+  - [x] 超长会议分块生成与合并（`notes::split_lines` 按 24k 字符切块，`generate_with` 逐块在前一块纪要上合并；会中增量更新同样按块处理）
 - [x] UI
-  - [ ] 实时面板“纪要”标签（未实现：会中只看逐字稿，纪要会后在记录页查看）
+  - [x] 实时面板“纪要”标签（`LiveView` 分「逐字稿 / 纪要」两页，纪要经 `notes-live` 事件刷新，显示标题、摘要、议题、分区、结论、待办与术语）
   - [x] 设置页 AI 服务表单、翻译开关/目标语言/翻译源
   - [x] 实时面板显示原文 + 译文（句子与草稿）
   - [x] 会议记录页已有的纪要卡片会显示新生成的纪要
@@ -317,6 +317,7 @@ UI 参考（只参考交互与信息结构）：
 - 本机网络下火山与 Yandex 可用；TranSmart / Google / Bing 失败后自动退避，不影响自动模式出结果。
 - 47 个 Rust 单元测试通过（M4 新增 8 个：语言判断、译文脚本检查、语言码映射、无网络翻译、纪要与模板解析）。
 - 错误分类（2026-12-11）：HTTP 失败统一走 `ai::friendly_error`，401/403、404、408、429、5xx 各给人话提示，平台 message 截断 200 字附后；新增单测 `friendly_error_says_what_to_fix`。真实 key 下的错误提示仍待人工点一次。
+- 实时纪要（2026-12-11）：`notes::update_live` 把新逐字稿并入上一版；`spawn_live_notes` 在会议锁之外调用 AI，约 45 秒一版、失败退避，结果写回控制器内存并随定时保存落盘，同时 emit `notes-live`。实时面板新增「纪要」标签；设置页补「会中实时整理纪要」开关。新增单测 `split_lines_keeps_chunks_under_the_budget`、`live_prompt_carries_the_previous_notes_and_new_lines`。`cargo test --workspace`（170 + 3 + 13）、clippy、UI 构建、`.app` 打包与启动/单实例/退出均通过；真实 AI key 下的滚动纪要与超长会议合并仍需人工跑一场。
 
 参考：`Translator.cs`、`MachineTranslators.cs`、`Notes.cs`、`NoteTemplates.cs`。
 
@@ -635,7 +636,6 @@ UI 参考（只参考交互与信息结构）：
 
 - 设备插拔后自动重新打开采集（M2）
 - AI 侧并发/优先级门（M4）
-- 实时纪要节流、会中「纪要」标签、超长会议分块生成（M4）
 - m4a 预解码缓存、取消导入、视频链接导入、Word `.docx` 导出（M5）
 - 会后整场重分人、跨会议声纹库、AI 猜名、词库拼音/繁简匹配与 AI 二次确认（M6）
 - C# 的 `RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend` 未移植

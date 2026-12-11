@@ -274,6 +274,13 @@ export function SettingsView(props: Props) {
             会议结束时按这个模板生成纪要；单场会议也可以在记录页里换模板。
           </p>
 
+          <Toggle
+            label="会中实时整理纪要"
+            hint="开会时约 45 秒用 AI 更新一次纪要，会多消耗 token；关掉则只在会议结束时生成。"
+            checked={settings.liveNotes}
+            onChange={(value) => props.onChange({ liveNotes: value })}
+          />
+
           <div className="template-list">
             {props.templates
               .filter((template) => !template.builtIn)

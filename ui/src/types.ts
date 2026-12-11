@@ -265,6 +265,12 @@ export interface NotesReadyPayload {
   sessionId: string;
 }
 
+/** 会中滚动生成的纪要，实时面板刷新「纪要」标签用。 */
+export interface LiveNotesPayload {
+  sessionId: string;
+  notes: MeetingNotes;
+}
+
 export interface PlaybackStatus {
   playing: boolean;
   /** 暂停在中途：此时 playing 为 false，但仍可继续。 */

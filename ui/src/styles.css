@@ -1049,6 +1049,84 @@ select:focus {
   box-shadow: 0 18px 40px rgba(20, 23, 35, 0.22);
 }
 
+/* 实时面板的「逐字稿 / 纪要」切换 */
+.live-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.live-tabs button {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--grey);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.live-tabs button.active {
+  border-color: var(--indigo);
+  background: var(--indigo);
+  color: #fff;
+}
+
+.live-notes {
+  color: #e6e8f2;
+}
+
+.live-notes h2 {
+  margin: 0 0 10px;
+  font-size: 18px;
+}
+
+.live-notes-summary {
+  margin: 0 0 16px;
+  color: #c8cde0;
+  line-height: 1.7;
+}
+
+.live-notes section {
+  margin-bottom: 16px;
+}
+
+.live-notes h3 {
+  margin: 0 0 8px;
+  color: #9aa1bb;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+}
+
+.live-notes ul {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.7;
+}
+
+.live-note-topic {
+  margin-bottom: 10px;
+}
+
+.live-note-topic p {
+  margin: 4px 0;
+  color: #c8cde0;
+}
+
+.live-notes .muted {
+  color: #8d93a8;
+}
+
+.live-notes .term-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.live-notes .term {
+  background: rgba(79, 91, 213, 0.22);
+  color: #d5d9f8;
+}
+
 .live-empty {
   display: grid;
   place-items: center;

@@ -1,4 +1,10 @@
-import type { MeetingState, PartialLine, TranscriptLine } from "./types";
+import { useState } from "react";
+import type {
+  MeetingNotes,
+  MeetingState,
+  PartialLine,
+  TranscriptLine,
+} from "./types";
 
 function clock(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -12,6 +18,8 @@ interface Props {
   elapsed: number;
   micEnabled: boolean;
   lines: TranscriptLine[];
+  /** 会中滚动生成的纪要；还没生成时为 null。 */
+  notes: MeetingNotes | null;
   partials: PartialLine[];
   /** 已经插进这场会议的截图，`url` 是 data URL。 */
   snapshots: Array<{ id: string; t: number; url: string }>;
@@ -31,6 +39,7 @@ export function LiveView({
   elapsed,
   micEnabled,
   lines,
+  notes,
   partials,
   snapshots,
   snapshotBusy,
@@ -46,6 +55,7 @@ export function LiveView({
   const running = state === "listening";
   const paused = state === "paused";
   const active = running || paused;
+  const [tab, setTab] = useState<"transcript" | "notes">("transcript");
 
   return (
     <section className="live">
@@ -119,48 +129,153 @@ export function LiveView({
         </div>
       )}
 
-      <div className="live-body">
-        {lines.length === 0 && partials.length === 0 ? (
-          <div className="live-empty">
-            {active ? "在等声音…" : "还没有逐字稿"}
-          </div>
-        ) : (
-          <ol className="live-lines">
-            {lines.map((line) => (
-              <li key={line.id} className="live-line">
-                <span className="live-time">{clock(line.t)}</span>
-                <span
-                  className={`live-tag ${line.speaker === "me" ? "me" : "them"}`}
-                >
-                  {line.speaker === "me" ? "麦克风" : "电脑"}
-                </span>
-                <p>{line.src}</p>
-                {line.dst && <p className="live-dst">{line.dst}</p>}
-              </li>
-            ))}
-            {partials.map((partial) => (
-              <li
-                key={`partial-${partial.source}`}
-                className="live-line partial"
-              >
-                <span className="live-time">{clock(partial.start)}</span>
-                <span
-                  className={`live-tag ${partial.source === "mic" ? "me" : "them"}`}
-                >
-                  {partial.source === "mic" ? "麦克风" : "电脑"}
-                </span>
-                <div>
-                  <p>
-                    {partial.text}
-                    <span className="live-caret" />
-                  </p>
-                  {partial.dst && <p className="live-dst">{partial.dst}</p>}
-                </div>
-              </li>
-            ))}
-          </ol>
-        )}
+      <div className="live-tabs">
+        <button
+          className={tab === "transcript" ? "active" : ""}
+          onClick={() => setTab("transcript")}
+        >
+          逐字稿
+        </button>
+        <button
+          className={tab === "notes" ? "active" : ""}
+          onClick={() => setTab("notes")}
+        >
+          纪要
+        </button>
       </div>
+
+      {tab === "notes" ? (
+        <div className="live-body">
+          {notes ? (
+            <article className="live-notes">
+              {notes.title && <h2>{notes.title}</h2>}
+              {notes.summary && (
+                <p className="live-notes-summary">{notes.summary}</p>
+              )}
+              {notes.topics.length > 0 && (
+                <section>
+                  <h3>议题</h3>
+                  {notes.topics.map((topic) => (
+                    <div className="live-note-topic" key={topic.start + topic.title}>
+                      <b>
+                        {clock(topic.start)} · {topic.title}
+                      </b>
+                      {topic.summary && <p>{topic.summary}</p>}
+                      {topic.points.length > 0 && (
+                        <ul>
+                          {topic.points.map((point, index) => (
+                            <li key={index}>{point}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              )}
+              {notes.sections?.map((section) => (
+                <section key={section.key}>
+                  <h3>{section.title}</h3>
+                  <ul>
+                    {section.items.map((item, index) => (
+                      <li key={index}>
+                        {item.text}
+                        {item.owner && <span className="muted"> · {item.owner}</span>}
+                        {item.due && <span className="muted"> · {item.due}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
+              {notes.conclusions.length > 0 && (
+                <section>
+                  <h3>结论</h3>
+                  <ul>
+                    {notes.conclusions.map((item, index) => (
+                      <li key={index}>{item.text}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {notes.todos.length > 0 && (
+                <section>
+                  <h3>待办</h3>
+                  <ul>
+                    {notes.todos.map((item, index) => (
+                      <li key={index}>
+                        {item.text}
+                        {item.owner && <span className="muted"> · {item.owner}</span>}
+                        {item.due && <span className="muted"> · {item.due}</span>}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+              {notes.terms.length > 0 && (
+                <section>
+                  <h3>术语</h3>
+                  <div className="term-row">
+                    {notes.terms.map((term) => (
+                      <span className="term" key={term.name}>
+                        <b>{term.name}</b>
+                        {term.note && <span>{term.note}</span>}
+                      </span>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </article>
+          ) : (
+            <div className="live-empty">
+              {active
+                ? "会议进行中约 45 秒更新一次纪要…"
+                : "这场会议还没有纪要"}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="live-body">
+          {lines.length === 0 && partials.length === 0 ? (
+            <div className="live-empty">
+              {active ? "在等声音…" : "还没有逐字稿"}
+            </div>
+          ) : (
+            <ol className="live-lines">
+              {lines.map((line) => (
+                <li key={line.id} className="live-line">
+                  <span className="live-time">{clock(line.t)}</span>
+                  <span
+                    className={`live-tag ${line.speaker === "me" ? "me" : "them"}`}
+                  >
+                    {line.speaker === "me" ? "麦克风" : "电脑"}
+                  </span>
+                  <p>{line.src}</p>
+                  {line.dst && <p className="live-dst">{line.dst}</p>}
+                </li>
+              ))}
+              {partials.map((partial) => (
+                <li
+                  key={`partial-${partial.source}`}
+                  className="live-line partial"
+                >
+                  <span className="live-time">{clock(partial.start)}</span>
+                  <span
+                    className={`live-tag ${partial.source === "mic" ? "me" : "them"}`}
+                  >
+                    {partial.source === "mic" ? "麦克风" : "电脑"}
+                  </span>
+                  <div>
+                    <p>
+                      {partial.text}
+                      <span className="live-caret" />
+                    </p>
+                    {partial.dst && <p className="live-dst">{partial.dst}</p>}
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+      )}
     </section>
   );
 }

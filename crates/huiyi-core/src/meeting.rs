@@ -8,7 +8,9 @@ use crate::error::Result;
 use crate::listen::{HeardLine, ListenEngine, ListenEvent};
 use crate::log;
 use crate::record::{self, Recorder};
-use crate::session::{MeetingSnapshot, Session, SessionStore, TranscriptLine};
+use crate::session::{
+    MeetingNotes, MeetingSnapshot, Session, SessionStore, TranscriptLine,
+};
 use crate::translate::{same_language, Job, JobKind, TranslationWorker, Translator};
 use chrono::Utc;
 use std::time::{Duration, Instant};
@@ -212,6 +214,12 @@ impl MeetingController {
             .snapshots
             .get_or_insert_with(Vec::new)
             .push(snapshot);
+    }
+
+    /// 会中实时纪要刷新后写回内存，随下一次定时保存落盘。
+    pub fn set_notes(&mut self, notes: MeetingNotes) {
+        self.session.notes = Some(notes);
+        self.dirty = true;
     }
 
     /// 正在进行的时长（秒），不含暂停。

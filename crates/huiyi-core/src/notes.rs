@@ -36,7 +36,12 @@ const SYSTEM_PROMPT: &str = "\
 - 秒数是这一条在会议里出现的时间；不确定可以省略。\n\
 - 没有的信息留空，不要编造。";
 
-/// 把逐字稿压成提示词；超长会议先截断，分块合并留到后续。
+/// 一次请求最多带多少逐字稿字符；更长的会议分块生成再合并。
+const TRANSCRIPT_LIMIT: usize = 24_000;
+/// 单次请求的时限。纪要回复可能很长，留足时间。
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 把逐字稿压成提示词；正常情况下 split_lines 已保证不超限，这里只做兜底截断。
 fn transcript_text(lines: &[TranscriptLine], limit: usize) -> String {
     let mut out = String::new();
     for line in lines {
@@ -60,8 +65,52 @@ fn transcript_text(lines: &[TranscriptLine], limit: usize) -> String {
     out
 }
 
-fn user_prompt(template: &NoteTemplate, language: &str, lines: &[TranscriptLine]) -> String {
+/// 按提示词预算把逐字稿切成若干块，块边界落在整句上。
+fn split_lines(lines: &[TranscriptLine], limit: usize) -> Vec<&[TranscriptLine]> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut used = 0;
+    for (index, line) in lines.iter().enumerate() {
+        // 每行还要带时间、说话人和分隔符，按 32 字符估算。
+        let size = line.src.len() + 32;
+        if index > start && used + size > limit {
+            chunks.push(&lines[start..index]);
+            start = index;
+            used = 0;
+        }
+        used += size;
+    }
+    if start < lines.len() {
+        chunks.push(&lines[start..]);
+    }
+    chunks
+}
+
+fn notes_are_empty(notes: &MeetingNotes) -> bool {
+    notes.summary.trim().is_empty()
+        && notes.topics.is_empty()
+        && notes.conclusions.is_empty()
+        && notes.todos.is_empty()
+        && notes.terms.is_empty()
+        && notes
+            .sections
+            .as_ref()
+            .map_or(true, |sections| sections.is_empty())
+}
+
+fn user_prompt(
+    template: &NoteTemplate,
+    language: &str,
+    base: Option<&MeetingNotes>,
+    lines: &[TranscriptLine],
+    ended: bool,
+) -> String {
     let mut out = String::new();
+    out.push_str(if ended {
+        "会议已结束，请根据逐字稿整理完整纪要。\n"
+    } else {
+        "会议还在进行，请在新逐字稿的基础上更新已有纪要。\n"
+    });
     out.push_str(&format!("模板：{}\n", template.name));
     if !template.description.is_empty() {
         out.push_str(&format!("用途：{}\n", template.description));
@@ -91,8 +140,17 @@ fn user_prompt(template: &NoteTemplate, language: &str, lines: &[TranscriptLine]
     if !template.terms {
         out.push_str("- 不要输出 terms。\n");
     }
-    out.push_str("\n逐字稿：\n");
-    out.push_str(&transcript_text(lines, 24_000));
+    if let Some(base) = base {
+        out.push_str("\n当前纪要（JSON）：\n");
+        out.push_str(&serde_json::to_string(base).unwrap_or_default());
+        out.push_str("\n请在此基础上补充、修正，输出更新后的完整 JSON。\n");
+    }
+    out.push_str(if ended {
+        "\n逐字稿：\n"
+    } else {
+        "\n新的逐字稿：\n"
+    });
+    out.push_str(&transcript_text(lines, TRANSCRIPT_LIMIT));
     out
 }
 
@@ -108,7 +166,7 @@ pub fn generate(
     generate_with(config, lines, &template, language)
 }
 
-/// 用指定模板生成纪要。
+/// 用指定模板生成纪要。超长会议按提示词预算分块，后一块在前一块的纪要上继续合并。
 pub fn generate_with(
     config: &NotesConfig,
     lines: &[TranscriptLine],
@@ -121,21 +179,76 @@ pub fn generate_with(
     if lines.is_empty() {
         return Err(CoreError::Message("还没有逐字稿".into()));
     }
-    let raw = ai::chat(
-        &config.provider,
-        config.key.as_deref(),
-        SYSTEM_PROMPT,
-        &user_prompt(template, language, lines),
-        Duration::from_secs(120),
-    )
-    .map_err(CoreError::Message)?;
-    let notes =
-        parse(&raw).ok_or_else(|| CoreError::Message("AI 返回的纪要不是有效 JSON".into()))?;
-    let mut notes = normalize(notes, template);
+    let chunks = split_lines(lines, TRANSCRIPT_LIMIT);
+    let mut base: Option<MeetingNotes> = None;
+    for chunk in &chunks {
+        let raw = ai::chat(
+            &config.provider,
+            config.key.as_deref(),
+            SYSTEM_PROMPT,
+            &user_prompt(template, language, base.as_ref(), chunk, true),
+            REQUEST_TIMEOUT,
+        )
+        .map_err(CoreError::Message)?;
+        let notes =
+            parse(&raw).ok_or_else(|| CoreError::Message("AI 返回的纪要不是有效 JSON".into()))?;
+        base = Some(normalize(notes, template));
+    }
+    let mut notes = base.expect("lines is not empty");
     notes.template_id = Some(template.id.clone());
     notes.updated_at = Some(Utc::now());
     notes.covered = lines.len() as i32;
     notes.r#final = true;
+    Ok(notes)
+}
+
+/// 会中增量更新：把 `lines[from..]` 并入已有纪要，返回更新后的完整纪要。
+///
+/// 调用方在后台线程里执行；失败时保留上一版纪要，不覆盖。
+pub fn update_live(
+    config: &NotesConfig,
+    lines: &[TranscriptLine],
+    from: usize,
+    previous: Option<&MeetingNotes>,
+    template_id: &str,
+    language: &str,
+) -> Result<MeetingNotes> {
+    if !config.usable() {
+        return Err(CoreError::Message("AI 服务未配置，无法更新纪要".into()));
+    }
+    if lines.len() <= from {
+        return Err(CoreError::Message("还没有新的逐字稿".into()));
+    }
+    let store = TemplateStore::open(crate::paths::paths().roaming.join("templates.json"));
+    let template = store.find(template_id);
+    let mut base = previous.cloned().filter(|notes| !notes_are_empty(notes));
+    // 换了模板就重头来：旧纪要的分区和当前模板对不上。
+    if base
+        .as_ref()
+        .and_then(|notes| notes.template_id.as_deref())
+        .is_some_and(|id| id != template.id)
+    {
+        base = None;
+    }
+    let segments = split_lines(&lines[from..], TRANSCRIPT_LIMIT);
+    for segment in &segments {
+        let raw = ai::chat(
+            &config.provider,
+            config.key.as_deref(),
+            SYSTEM_PROMPT,
+            &user_prompt(&template, language, base.as_ref(), segment, false),
+            REQUEST_TIMEOUT,
+        )
+        .map_err(CoreError::Message)?;
+        let notes =
+            parse(&raw).ok_or_else(|| CoreError::Message("AI 返回的纪要不是有效 JSON".into()))?;
+        base = Some(normalize(notes, &template));
+    }
+    let mut notes = base.expect("lines[from..] is not empty");
+    notes.template_id = Some(template.id.clone());
+    notes.updated_at = Some(Utc::now());
+    notes.covered = lines.len() as i32;
+    notes.r#final = false;
     Ok(notes)
 }
 
@@ -260,10 +373,50 @@ mod tests {
             .into_iter()
             .find(|template| template.id == "weekly")
             .unwrap();
-        let prompt = user_prompt(&weekly, "简体中文", &[]);
+        let prompt = user_prompt(&weekly, "简体中文", None, &[], true);
         assert!(prompt.contains("progress（本周进展"));
         assert!(prompt.contains("每条带负责人"));
         assert!(prompt.contains("todos（待办事项；todo，每条带负责人，每条带截止时间）"));
+    }
+
+    #[test]
+    fn split_lines_keeps_chunks_under_the_budget() {
+        use crate::session::TranscriptLine;
+        let lines: Vec<TranscriptLine> = (0..5)
+            .map(|index| TranscriptLine {
+                t: index as f64,
+                src: "x".repeat(40),
+                ..TranscriptLine::default()
+            })
+            .collect();
+        // 每行 40 + 32 = 72 字符，预算 160 时每块两行。
+        let chunks = split_lines(&lines, 160);
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(chunks[0].len(), 2);
+        assert_eq!(chunks[2].len(), 1);
+        assert_eq!(chunks.iter().map(|chunk| chunk.len()).sum::<usize>(), 5);
+    }
+
+    #[test]
+    fn live_prompt_carries_the_previous_notes_and_new_lines() {
+        use crate::session::TranscriptLine;
+        let weekly = builtin()
+            .into_iter()
+            .find(|template| template.id == "weekly")
+            .unwrap();
+        let base = parse(r#"{"summary":"已有摘要","topics":[],"conclusions":[],"todos":[],"terms":[],"covered":3,"final":false}"#)
+            .unwrap();
+        let lines = vec![TranscriptLine {
+            t: 60.0,
+            src: "新增内容".into(),
+            ..TranscriptLine::default()
+        }];
+        let prompt = user_prompt(&weekly, "简体中文", Some(&base), &lines, false);
+        assert!(prompt.contains("会议还在进行"));
+        assert!(prompt.contains("当前纪要（JSON）"));
+        assert!(prompt.contains("已有摘要"));
+        assert!(prompt.contains("新的逐字稿"));
+        assert!(prompt.contains("新增内容"));
     }
 
     #[test]

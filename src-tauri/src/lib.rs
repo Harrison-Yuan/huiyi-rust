@@ -193,6 +193,14 @@ struct NotesReadyPayload {
     session_id: String,
 }
 
+/// 会中滚动生成的纪要，实时面板用它刷新「纪要」标签。
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveNotesPayload {
+    session_id: String,
+    notes: MeetingNotes,
+}
+
 #[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MeetingStatus {
@@ -822,8 +830,9 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
     if let Err(error) = ensure_system_audio_monitor(&app, &state) {
         huiyi_core::log::debug(format!("meeting: 系统声音不可用 ({error})"));
     }
-    let _ = app.emit("meeting-started", MeetingStartedPayload { session_id });
+    let _ = app.emit("meeting-started", MeetingStartedPayload { session_id: session_id.clone() });
     let _ = app.emit("meeting-state", MeetingStatePayload { state: "listening" });
+    spawn_live_notes(&app, &state, session_id);
     Ok(status)
 }
 
@@ -912,24 +921,17 @@ fn stop_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<Option<Str
     Ok(saved)
 }
 
-/// 会议结束、记录落盘后在后台生成纪要；没有 AI 服务或没有逐字稿时跳过。
-fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
-    if session.lines.is_empty() {
-        return;
-    }
-    let settings = match state.settings.lock() {
-        Ok(settings) => settings.clone(),
-        Err(_) => return,
-    };
-    let Some(provider) = settings.active_provider().cloned() else {
-        return;
-    };
+/// 纪要用的 AI 配置、默认模板和语言；AI 未配置时返回 None。
+fn notes_setup(
+    state: &AppState,
+) -> Option<(huiyi_core::notes::NotesConfig, String, String)> {
+    let settings = state.settings.lock().ok()?.clone();
+    let provider = settings.active_provider().cloned()?;
     let key = state.keys.read(&provider.id).ok().flatten();
     let config = huiyi_core::notes::NotesConfig { provider, key };
     if !config.usable() {
-        return;
+        return None;
     }
-    let template_id = settings.default_template_id.clone();
     let language_code = if !settings.notes_language.eq_ignore_ascii_case("auto") {
         settings.notes_language.clone()
     } else if !settings.target.eq_ignore_ascii_case("auto") {
@@ -938,6 +940,17 @@ fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
         "zh-CN".to_string()
     };
     let language = huiyi_core::translate::english_name(&language_code).to_string();
+    Some((config, settings.default_template_id.clone(), language))
+}
+
+/// 会议结束、记录落盘后在后台生成纪要；没有 AI 服务或没有逐字稿时跳过。
+fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
+    if session.lines.is_empty() {
+        return;
+    }
+    let Some((config, template_id, language)) = notes_setup(state) else {
+        return;
+    };
     let sessions = state.paths.sessions();
     let handle = app.clone();
     let session_id = session.id.clone();
@@ -969,6 +982,111 @@ fn spawn_notes(app: &AppHandle, state: &AppState, session: Session) {
             huiyi_core::log::debug(format!("notes: 已生成 {session_id}"));
             let _ = huiyi_platform::notify::notify("会议纪要已生成", &updated.display_title());
             let _ = handle.emit("notes-ready", NotesReadyPayload { session_id });
+        });
+}
+
+/// 会中每约 45 秒把新逐字稿并入纪要，通过 `notes-live` 推给实时面板。
+/// AI 调用在会议锁之外执行，音频线程照常进帧。
+fn spawn_live_notes(app: &AppHandle, state: &AppState, session_id: String) {
+    let live = state
+        .settings
+        .lock()
+        .map(|settings| settings.live_notes)
+        .unwrap_or(false);
+    if !live {
+        return;
+    }
+    let Some((config, template_id, language)) = notes_setup(state) else {
+        return;
+    };
+    let meeting = Arc::clone(&state.meeting);
+    let handle = app.clone();
+    let _ = std::thread::Builder::new()
+        .name("huiyi-live-notes".into())
+        .spawn(move || {
+            let mut last_attempt = std::time::Instant::now();
+            let mut failures = 0u32;
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                // 先只取快照，AI 调用期间不占用会议锁。
+                let snapshot = {
+                    let Ok(guard) = meeting.lock() else {
+                        return;
+                    };
+                    let Some(controller) = guard.as_ref() else {
+                        return;
+                    };
+                    if controller.id() != session_id {
+                        return;
+                    }
+                    if controller.state() == MeetingState::Paused {
+                        continue;
+                    }
+                    let session = controller.session();
+                    (session.notes.clone(), session.lines.clone())
+                };
+                let (previous, lines) = snapshot;
+                let covered = previous
+                    .as_ref()
+                    .map(|notes| notes.covered.max(0) as usize)
+                    .unwrap_or(0)
+                    .min(lines.len());
+                if lines.len() <= covered {
+                    continue;
+                }
+                // 真正的第一版不等 45 秒：有三句或有 20 秒内容就先出一版。
+                let first = previous.is_none();
+                let due = if first {
+                    lines.len() >= 3
+                        || last_attempt.elapsed() >= std::time::Duration::from_secs(20)
+                } else {
+                    // 失败后退避，避免持续打满一个超时的服务。
+                    let seconds = if failures == 0 {
+                        45
+                    } else {
+                        (45 * 2u64.pow(failures.min(3))).min(300)
+                    };
+                    last_attempt.elapsed() >= std::time::Duration::from_secs(seconds)
+                };
+                if !due {
+                    continue;
+                }
+                last_attempt = std::time::Instant::now();
+                match huiyi_core::notes::update_live(
+                    &config,
+                    &lines,
+                    covered,
+                    previous.as_ref(),
+                    &template_id,
+                    &language,
+                ) {
+                    Ok(notes) => {
+                        failures = 0;
+                        let Ok(mut guard) = meeting.lock() else {
+                            return;
+                        };
+                        let Some(controller) = guard.as_mut() else {
+                            return;
+                        };
+                        if controller.id() != session_id {
+                            return;
+                        }
+                        controller.set_notes(notes.clone());
+                        drop(guard);
+                        let _ = handle.emit(
+                            "notes-live",
+                            LiveNotesPayload {
+                                session_id: session_id.clone(),
+                                notes,
+                            },
+                        );
+                    }
+                    Err(error) => {
+                        failures += 1;
+                        huiyi_core::log::debug(format!("notes: 实时更新失败 ({error})"));
+                    }
+                }
+            }
         });
 }
 
