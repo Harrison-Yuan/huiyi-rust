@@ -336,13 +336,13 @@ UI 参考（只参考交互与信息结构）：
   - [x] 播放到句首位置（cpal 输出，16 kHz → 设备采样率重采样）
   - [x] 点击逐字稿播放/停止
   - [x] 暂停/继续与进度条（`Player` 维护 `paused`/`duration`，新增 `pause_playback`/`resume_playback`；逐字稿同一句点按在暂停与继续间切换，播放中显示进度条与「已播 / 总时长」，可随时停止）
-  - [ ] m4a 预解码到缓存后再切句（未做：首次点句整段解码，之后走系统缓存）
+  - [x] m4a 预解码到缓存后再切句（`record::audio_pcm` 把 m4a 解码成 `cache/audio/{会议目录}-{文件名}-{体积}.wav`，之后点句直接读 WAV；缓存键带会议目录，避免同名同大小的录音串音；清理过期录音时一并删缓存）
 - [x] 媒体导入（`huiyi-core::import`）
   - [x] ffmpeg 解码（装了就用，支持视频容器）
   - [x] afconvert 兜底（macOS 自带，仅音视频里的音频轨）
   - [x] 进度与失败提示（CLI 打印百分比，界面显示导入中）
   - [x] 拖拽导入与「导入音视频」文件对话框
-  - [ ] 取消导入（未做：导入跑在命令线程里，没有取消句柄）
+  - [x] 取消导入（`import_with` 接收 `AtomicBool`，解码后与每 100 ms 块检查一次；`cancel_import` 命令置位，界面在导入中显示「取消导入」，取消后清临时目录、不写入会议库）
   - [ ] B 站/视频链接（yt-dlp + ffmpeg）（未做）
 - [x] 导出（`huiyi-core::export`）
   - [x] Markdown / TXT（纪要、待办表、逐字稿、译文）
@@ -364,6 +364,7 @@ UI 参考（只参考交互与信息结构）：
 - `huiyi-cli import /tmp/huiyi-zh.wav --title 导入的会议` → 1 句、时长 7.9 秒、识别用时 3.0 秒，音频归档为 `audio.m4a`。
 - 63 个 core 单测（M5 新增 16：WAV 往返、混音限幅、空通道删除、归档、m4a 解码回读、过期清理、Markdown/字幕/时钟/文件名、导入扩展名与错误）。
 - 暂停/继续与进度条（2026-12-11）：`Player` 增加 `duration`/`paused` 原子量，新增 `pause_playback`/`resume_playback` 命令与 `PlaybackStatus.paused`/`durationSeconds`；界面同一句点按在暂停与继续间切换，播放中显示进度条与「已播 / 总时长」，可随时停止；换会议时自动停掉上一场。`cargo test --workspace`（168 + 3 + 13）、clippy、UI 构建、`cargo tauri build --debug --bundles app` 均通过，应用启动/单实例/`quit` 后进程归零已确认；带真实录音的点句暂停/继续仍待人工点一次（本机无识别模型与音频记录）。
+- 导入取消与解码缓存（2026-12-11）：`import_with` 增加 `cancelled: &AtomicBool` 检查点（解码后、每 100 ms 块、收尾后），`cancel_import` 置位当前导入的标记；界面导入中把「导入音视频」换成「取消导入」，取消走 `setMessage("已取消导入")` 而不是错误横幅。解码缓存改名带会议目录，修掉两场同名 `audio.m4a` 共用缓存串音的隐患；清理过期录音时一并删缓存。新增单测 `cancelled_import_stops_before_touching_files`、`decode_cache_is_scoped_to_the_meeting_folder`。`cargo test --workspace`（172 + 3 + 13）、clippy、UI 构建、`.app` 打包与启动/退出均通过；真实长视频导入中途取消仍待人工点一次。
 - `cargo check --workspace`、`npm --prefix ui run build` 通过。
 
 参考：`MediaImport.cs`、`WindowsMediaImport.cs`、`WindowsAudioArchive.cs`、`WordExport.cs`、`SessionPackage.cs`。
@@ -636,7 +637,7 @@ UI 参考（只参考交互与信息结构）：
 
 - 设备插拔后自动重新打开采集（M2）
 - AI 侧并发/优先级门（M4）
-- m4a 预解码缓存、取消导入、视频链接导入、Word `.docx` 导出（M5）
+- 视频链接导入、Word `.docx` 导出（M5）
 - 会后整场重分人、跨会议声纹库、AI 猜名、词库拼音/繁简匹配与 AI 二次确认（M6）
 - C# 的 `RemoteAsr`、`BilibiliAudio`、`VideoDownload`、`MeetingQa`、`MeetingRedo`、`MeetingStartWatch`、`MeetingEndWatch`、`StableDraft`、`JsonMend` 未移植
 

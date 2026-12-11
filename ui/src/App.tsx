@@ -946,10 +946,20 @@ export function App() {
       setView("records");
       setMessage(`已导入 ${summary.displayTitle}，共 ${summary.lineCount} 句`);
     } catch (reason) {
-      setError(readError(reason));
+      const message = readError(reason);
+      if (message.includes("导入已取消")) {
+        setMessage("已取消导入");
+      } else {
+        setError(message);
+      }
     } finally {
       setImporting(false);
     }
+  };
+
+  const cancelImport = () => {
+    setMessage("正在取消导入…");
+    api.cancelImport().catch(() => {});
   };
 
   const pickAndImport = async () => {
@@ -1201,6 +1211,7 @@ export function App() {
             }}
             onCreateDemo={() => void createDemo()}
             onImport={() => void pickAndImport()}
+            onCancelImport={cancelImport}
             onExport={(format) => void exportSession(format)}
             onReveal={revealExport}
             onPlayLine={(line) => void togglePlayLine(line)}

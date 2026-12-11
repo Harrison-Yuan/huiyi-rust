@@ -76,6 +76,7 @@ export const api = {
   revealPath: (path: string) => invoke<void>("reveal_path", { path }),
   pickMediaFile: () => invoke<string | null>("pick_media_file"),
   importMedia: (path: string) => invoke<SessionSummary>("import_media", { path }),
+  cancelImport: () => invoke<void>("cancel_import"),
   listTemplates: () => invoke<NoteTemplate[]>("list_templates"),
   saveTemplate: (template: NoteTemplate) =>
     invoke<NoteTemplate>("save_template", { template }),

@@ -29,6 +29,7 @@ use huiyi_platform::{
     KeychainStore, MicEvent, MicMonitor, Player, SystemAudioEvent, SystemAudioMonitor,
     PLATFORM_NAME,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -55,6 +56,8 @@ pub struct AppState {
     pub voice_sample: Mutex<Option<PttSession>>,
     /// 云同步最近一次结果；界面用它显示状态。
     pub sync_status: Mutex<SyncStatusInfo>,
+    /// 正在进行的导入；取消时置位，导入线程在下一个检查点停下。
+    pub import_cancel: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 /// 一次同步的状态快照。
@@ -120,6 +123,7 @@ impl AppState {
             ptt: Mutex::new(None),
             voice_sample: Mutex::new(None),
             sync_status: Mutex::new(sync_status),
+            import_cancel: Mutex::new(None),
         }
     }
 }
@@ -1301,8 +1305,21 @@ fn import_media(path: String, state: State<'_, AppState>) -> Result<SessionSumma
     };
     // 导入可能持续很久，用独立的会议库实例，不占着界面用的那把锁。
     let store = SessionStore::open(state.paths.sessions()).map_err(|error| error.to_string())?;
-    let session = import::import(&store, std::path::Path::new(&path), &options)
-        .map_err(|error| error.to_string())?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Ok(mut slot) = state.import_cancel.lock() {
+        *slot = Some(Arc::clone(&cancel));
+    }
+    let result = import::import_with(
+        &store,
+        std::path::Path::new(&path),
+        &options,
+        &mut |_| {},
+        &cancel,
+    );
+    if let Ok(mut slot) = state.import_cancel.lock() {
+        *slot = None;
+    }
+    let session = result.map_err(|error| error.to_string())?;
     huiyi_core::log::debug(format!(
         "import: 完成 {}，{} 句",
         session.id,
@@ -1312,6 +1329,16 @@ fn import_media(path: String, state: State<'_, AppState>) -> Result<SessionSumma
         let _ = store.reload();
     }
     Ok(SessionSummary::from(&session))
+}
+
+/// 取消正在进行的导入；导入线程在下一个检查点停下并清掉临时文件。
+#[tauri::command]
+fn cancel_import(state: State<'_, AppState>) {
+    if let Ok(slot) = state.import_cancel.lock() {
+        if let Some(flag) = slot.as_ref() {
+            flag.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 fn templates_file(state: &AppState) -> TemplateStore {
@@ -3076,6 +3103,7 @@ pub fn run() {
             reveal_path,
             pick_media_file,
             import_media,
+            cancel_import,
             list_templates,
             save_template,
             duplicate_template,

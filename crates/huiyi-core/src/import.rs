@@ -14,6 +14,7 @@ use crate::session::{Session, SessionStore, TranscriptLine};
 use chrono::{Duration as ChronoDuration, Utc};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 导入时按 100 ms 一块送入，和实时收听一致。
 const CHUNK: usize = SAMPLE_RATE as usize / 10;
@@ -56,16 +57,19 @@ impl Default for ImportOptions {
 
 /// 导入一个媒体文件，返回已经保存到会议库的记录。
 pub fn import(store: &SessionStore, input: &Path, options: &ImportOptions) -> Result<Session> {
-    import_with(store, input, options, &mut |_| {})
+    import_with(store, input, options, &mut |_| {}, &AtomicBool::new(false))
 }
 
 /// 带进度（0–1）的导入；进度只按已送入识别的时间估算。
+/// `cancelled` 置位后在下一个检查点停下，临时文件清掉，不写入会议库。
 pub fn import_with(
     store: &SessionStore,
     input: &Path,
     options: &ImportOptions,
     on_progress: &mut dyn FnMut(f64),
+    cancelled: &AtomicBool,
 ) -> Result<Session> {
+    check_cancelled(cancelled)?;
     if !input.is_file() {
         return Err(CoreError::Message(format!(
             "找不到文件：{}",
@@ -86,11 +90,20 @@ pub fn import_with(
     }
     let work = std::env::temp_dir().join(format!("huiyi-import-{id}"));
     fs::create_dir_all(&work)?;
-    let result = import_into(store, &models, input, options, &id, &work, now, on_progress);
+    let result = import_into(
+        store, &models, input, options, &id, &work, now, on_progress, cancelled,
+    );
     if let Err(error) = fs::remove_dir_all(&work) {
         log::debug(format!("import: 清理临时目录失败 ({error})"));
     }
     result
+}
+
+fn check_cancelled(cancelled: &AtomicBool) -> Result<()> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(CoreError::Message("导入已取消".into()));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -103,9 +116,11 @@ fn import_into(
     work: &Path,
     now: chrono::DateTime<Utc>,
     on_progress: &mut dyn FnMut(f64),
+    cancelled: &AtomicBool,
 ) -> Result<Session> {
     let wav = work.join("audio.wav");
     decode_to_wav(input, &wav)?;
+    check_cancelled(cancelled)?;
     let (samples, rate) = record::read_wav(&wav)?;
     let samples = to_16k(samples, rate);
     if samples.len() < SAMPLE_RATE as usize / 2 {
@@ -127,6 +142,7 @@ fn import_into(
     let mut heard: Vec<HeardLine> = Vec::new();
     let mut fed = 0usize;
     for chunk in samples.chunks(CHUNK) {
+        check_cancelled(cancelled)?;
         let frame = AudioFrame::new(
             AudioSource::System,
             chunk.to_vec(),
@@ -139,6 +155,7 @@ fn import_into(
     }
     listen.finish();
     collect(&listen, &mut heard);
+    check_cancelled(cancelled)?;
     if heard.is_empty() {
         return Err(CoreError::Message("文件中未识别到语音".into()));
     }
@@ -313,6 +330,23 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("找不到文件"), "{error}");
+    }
+
+    #[test]
+    fn cancelled_import_stops_before_touching_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::open(dir.path().join("Sessions")).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let error = import_with(
+            &store,
+            Path::new("/tmp/huiyi-no-such-file.mp4"),
+            &ImportOptions::default(),
+            &mut |_| {},
+            &cancelled,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("导入已取消"), "{error}");
     }
 
     #[test]

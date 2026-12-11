@@ -36,6 +36,7 @@ interface Props {
   onReloadSession: () => void;
   onCreateDemo: () => void;
   onImport: () => void;
+  onCancelImport: () => void;
   onExport: (format: string) => void;
   onReveal: (path: string) => void;
   onPlayLine: (line: TranscriptLine) => void;
@@ -58,6 +59,7 @@ export function RecordsView({
   onReloadSession,
   onCreateDemo,
   onImport,
+  onCancelImport,
   onExport,
   onReveal,
   onPlayLine,
@@ -213,9 +215,15 @@ export function RecordsView({
           <button className="ghost" onClick={onRefresh} disabled={loading}>
             刷新
           </button>
-          <button className="ghost" onClick={onImport} disabled={importing}>
-            {importing ? "正在导入…" : "导入音视频"}
-          </button>
+          {importing ? (
+            <button className="ghost" onClick={onCancelImport}>
+              取消导入
+            </button>
+          ) : (
+            <button className="ghost" onClick={onImport}>
+              导入音视频
+            </button>
+          )}
           <button className="primary" onClick={onCreateDemo} disabled={loading}>
             导入示例会议
           </button>
@@ -230,9 +238,15 @@ export function RecordsView({
             会译把每场会议存成一个文件夹，里面有逐字稿、纪要和本地录音。把音频或视频拖进窗口就能导入，也可以先用示例会议看看界面。
           </p>
           <div className="button-row centered">
-            <button className="primary" onClick={onImport} disabled={importing}>
-              {importing ? "正在导入…" : "导入音视频"}
-            </button>
+            {importing ? (
+              <button className="ghost" onClick={onCancelImport}>
+                取消导入
+              </button>
+            ) : (
+              <button className="primary" onClick={onImport}>
+                导入音视频
+              </button>
+            )}
             <button className="ghost" onClick={onCreateDemo}>
               创建一场示例会议
             </button>

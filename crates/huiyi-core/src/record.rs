@@ -368,16 +368,41 @@ pub fn audio_pcm(path: &Path, cache: &Path) -> Result<(Vec<f32>, u32)> {
         return read_wav(path);
     }
     fs::create_dir_all(cache)?;
+    let decoded = cache_path(cache, path);
+    if !decoded.is_file() {
+        crate::import::decode_to_wav(path, &decoded)?;
+    }
+    read_wav(&decoded)
+}
+
+/// 解码缓存的文件名带上会议目录：不同会议的 `audio.m4a` 可能同名同大小，
+/// 只按文件名和体积做键会把两场会议的音频混在一起。
+fn cache_path(cache: &Path, path: &Path) -> PathBuf {
+    let folder = path
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "audio".into());
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| "audio".into());
     let size = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    let decoded = cache.join(format!("{stem}-{size}.wav"));
-    if !decoded.is_file() {
-        crate::import::decode_to_wav(path, &decoded)?;
+    cache.join(format!("{folder}-{stem}-{size}.wav"))
+}
+
+/// 删掉这场会议解码出来的缓存 WAV。
+fn remove_decode_cache(session_id: &str) {
+    let cache = crate::paths::paths().local.join("cache").join("audio");
+    let Ok(entries) = fs::read_dir(&cache) else {
+        return;
+    };
+    let prefix = format!("{session_id}-");
+    for entry in entries.flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            let _ = fs::remove_file(entry.path());
+        }
     }
-    read_wav(&decoded)
 }
 
 /// 删掉超过保留天数的本地录音；`days <= 0` 表示不清理。
@@ -407,6 +432,7 @@ pub fn prune(store: &SessionStore, days: i32) -> usize {
             continue;
         }
         let _ = fs::remove_file(&audio);
+        remove_decode_cache(&session.id);
         session.has_audio = false;
         if store.save(&session).is_ok() {
             pruned += 1;
@@ -518,6 +544,20 @@ mod tests {
             samples.len()
         );
         assert!(samples.iter().any(|value| value.abs() > 0.05));
+    }
+
+    #[test]
+    fn decode_cache_is_scoped_to_the_meeting_folder() {
+        let a = Path::new("/Sessions/20200101-090000-aaaa/audio.m4a");
+        let b = Path::new("/Sessions/20200101-100000-bbbb/audio.m4a");
+        let cache = Path::new("/tmp/cache");
+        // 同名同大小（这里都不存在，体积按 0 算）也不能共用一份缓存。
+        assert_ne!(cache_path(cache, a), cache_path(cache, b));
+        assert!(cache_path(cache, a)
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("20200101-090000-aaaa-audio"));
     }
 
     #[test]

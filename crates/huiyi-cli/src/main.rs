@@ -581,8 +581,14 @@ fn cmd_import(args: &[String]) -> Result<(), String> {
             let _ = std::io::stderr().flush();
         }
     };
-    let session = import::import_with(&sessions, path, &import_options, &mut progress)
-        .map_err(|error| error.to_string())?;
+    let session = import::import_with(
+        &sessions,
+        path,
+        &import_options,
+        &mut progress,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .map_err(|error| error.to_string())?;
     eprintln!();
     let folder = paths::paths().session_folder(&session.id);
     println!(
