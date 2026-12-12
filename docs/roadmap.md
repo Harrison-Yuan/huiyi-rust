@@ -862,7 +862,9 @@ UI 参考（只参考交互与信息结构）：
 - [x] 镜像开关的说明改准：打开时先走 hf-mirror，连不上再回落 Hugging Face / GitHub
 - [x] 新增单测：每个模型文件都必须有国内镜像地址、续传上界覆盖所有可接受版本、日志只落主机名
 - 验证：`cargo test --workspace` 通过；用截断的 `.part` 实跑 `huiyi-cli vad`，进度从 50% 接着走到 100%，大小与 SHA-256 校验通过并写 `.ok`
-- 未验证：真机在弱网/代理环境下的完整 239 MB 下载；`hf-mirror` 与 GitHub 对 `Range` 的实际行为差异
+- 验证（大陆直连，2026-12-12）：逐一探测清单里的 10 个地址，`huggingface.co` 与 `github.com` 全部连不上（curl `code=000`），`hf-mirror.com` 全部返回 206/200 且支持 `Range`，测速 260 KB/s–970 KB/s；完整跑 `huiyi-cli models --model sensevoice`，239 MB 主模型加 VAD、声纹、`tokens.txt` 约 2 分钟下完并通过校验写 `.ok`
+- 结论：大陆用户必须依赖 hf-mirror，镜像开关默认打开即为正确路径；官方源只作为海外与镜像失效时的回落
+- 未验证：`modelscope.cn` 上的同名模型（实测对应路径 404，因此没有列为第三源）；GitHub release 资源对 `Range` 的行为（本机连不上，无法验证）；弱网与代理环境下的完整下载
 
 ---
 
