@@ -2349,7 +2349,7 @@ function LocalModelsCard({
 
       <Toggle
         label="优先使用国内镜像下载模型"
-        hint="Hugging Face 下载失败时自动改用 hf-mirror。"
+        hint="打开时先走 hf-mirror，连不上再回落到 Hugging Face 与 GitHub；关掉则反过来。"
         checked={settings.chinaMirror}
         onChange={(value) => onChange({ chinaMirror: value })}
       />

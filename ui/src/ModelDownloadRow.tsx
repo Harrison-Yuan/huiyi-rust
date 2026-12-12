@@ -59,6 +59,8 @@ export function ModelDownloadRow({
   }, [model]);
 
   const active = !!downloading;
+  // 一个字节都没到，说明还卡在连源，别让用户以为卡在 0%。
+  const connecting = active && (!progress || progress.downloaded === 0);
   const percent =
     progress && progress.total > 0
       ? Math.min(100, (progress.downloaded / progress.total) * 100)
@@ -73,9 +75,11 @@ export function ModelDownloadRow({
           </span>
         ) : (
           <span className="muted">
-            {active
-              ? "下载中"
-              : "未下载"}
+            {connecting
+              ? "正在连接下载源"
+              : active
+                ? "下载中"
+                : "未下载"}
             {status ? ` · 共 ${formatBytes(status.totalBytes)}` : ""}
             {status && status.verifiedBytes > 0 && !active
               ? `（已下载 ${formatBytes(status.verifiedBytes)}）`

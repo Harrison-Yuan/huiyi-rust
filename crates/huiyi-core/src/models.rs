@@ -84,6 +84,15 @@ impl ModelFile {
         self.versions[0].size
     }
 
+    /// 已接受版本里最大的那个；断点续传时用它判断 `.part` 还可能是某个版本的前缀。
+    pub fn max_size(&self) -> u64 {
+        self.versions
+            .iter()
+            .map(|version| version.size)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn fits(&self, length: u64) -> bool {
         self.versions.iter().any(|version| version.size == length)
     }
@@ -98,6 +107,14 @@ impl ModelFile {
 
 const VAD_FILE: &str = "silero_vad.onnx";
 const SPEAKER_FILE: &str = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx";
+/// 连不上就换下一个源；读流卡住同样要断，否则界面会一直停在 0% 不动。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// 一次 Range 请求的下载窗口；小窗口让「卡住」只损失几 MB，而不是整个文件。
+const WINDOW_BYTES: u64 = 4 * 1024 * 1024;
+/// 单个窗口的总超时（连接 + 传完），按最慢也能 40 KB/s 估。
+const WINDOW_TIMEOUT: Duration = Duration::from_secs(120);
+/// 同一个源重试几次再换下一个；重试会从 `.part` 断点接着下。
+const URL_ATTEMPTS: u32 = 2;
 /// 整场重新分人用的 pyannote 3.0 分段模型。
 const SEGMENTATION_FILE: &str = "sherpa-onnx-pyannote-segmentation-3-0.onnx";
 
@@ -278,14 +295,7 @@ pub fn diarization_files() -> Vec<&'static ModelFile> {
 
 /// 是否是国内镜像地址（用于优先顺序）。
 pub fn is_china_mirror_url(url: &str) -> bool {
-    let host = url
-        .split("://")
-        .nth(1)
-        .unwrap_or("")
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let host = host_of(url).to_ascii_lowercase();
     host == "hf-mirror.com"
         || host.ends_with(".hf-mirror.com")
         || host == "modelscope.cn"
@@ -413,8 +423,11 @@ impl ModelStore {
         cancelled: &AtomicBool,
     ) -> Result<()> {
         let total: u64 = files.iter().map(|file| file.size()).sum();
+        // 先下小文件：几百 KB 的 tokens 与 VAD 几分钟就能落盘，进度条不会一直贴着 0%。
+        let mut ordered: Vec<&ModelFile> = files.to_vec();
+        ordered.sort_by_key(|file| file.size());
         let mut done_before = 0u64;
-        for file in files {
+        for file in ordered {
             if cancelled.load(Ordering::Relaxed) {
                 return Err(CoreError::Message("下载已取消".into()));
             }
@@ -513,49 +526,73 @@ impl ModelStore {
             }
         }
 
+        // 每窗请求带总超时：reqwest 的 blocking 客户端没有读超时，源中途断流会永远卡在 read 上，
+        // 界面就表现为「一直下载但没有进度」。分成小窗口后，卡住最多损失一个窗口。
         let client = reqwest::blocking::Client::builder()
             .user_agent("HuiYi/0.1")
-            .connect_timeout(Duration::from_secs(15))
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(WINDOW_TIMEOUT)
+            .build()
+            .map_err(|error| CoreError::Message(format!("无法创建下载客户端：{error}")))?;
+        // 不认 Range 的源只能整份流完，那条路不能带窗口超时。
+        let whole_client = reqwest::blocking::Client::builder()
+            .user_agent("HuiYi/0.1")
+            .connect_timeout(CONNECT_TIMEOUT)
             .build()
             .map_err(|error| CoreError::Message(format!("无法创建下载客户端：{error}")))?;
 
         let part = sidecar(&target, ".part");
         let mut last_error = String::new();
         for url in order_urls(file.urls, prefer_china_mirror) {
-            if cancelled.load(Ordering::Relaxed) {
-                let _ = fs::remove_file(&part);
-                return Err(CoreError::Message("下载已取消".into()));
-            }
-            match self.fetch(
-                &client,
-                url,
-                &part,
-                done_before,
-                total,
-                progress,
-                cancelled,
-            ) {
-                Ok(()) => {
-                    let length = fs::metadata(&part)?.len();
-                    let sha256 = sha256_of(&part)?;
-                    if !file.matches(length, &sha256) {
-                        let _ = fs::remove_file(&part);
-                        last_error = format!("{url} 校验失败：{length} 字节，sha256 {sha256}");
-                        continue;
-                    }
-                    if target.exists() {
-                        fs::remove_file(&target)?;
-                    }
-                    fs::rename(&part, &target)?;
-                    write_marker(&target, &sha256)?;
-                    return Ok(());
-                }
-                Err(error) => {
+            // 断流后从 `.part` 接着下，比从头再来更容易走完 200 多 MB 的权重。
+            for attempt in 1..=URL_ATTEMPTS {
+                if cancelled.load(Ordering::Relaxed) {
                     let _ = fs::remove_file(&part);
-                    if cancelled.load(Ordering::Relaxed) {
-                        return Err(CoreError::Message("下载已取消".into()));
+                    return Err(CoreError::Message("下载已取消".into()));
+                }
+                crate::log::debug(&format!(
+                    "models: {} 第 {attempt} 次从 {} 下载",
+                    file.relative_path,
+                    host_of(url)
+                ));
+                match self.fetch(
+                    &client,
+                    &whole_client,
+                    url,
+                    file,
+                    &part,
+                    done_before,
+                    total,
+                    progress,
+                    cancelled,
+                ) {
+                    Ok(()) => {
+                        let length = fs::metadata(&part)?.len();
+                        let sha256 = sha256_of(&part)?;
+                        if !file.matches(length, &sha256) {
+                            let _ = fs::remove_file(&part);
+                            last_error = format!("{url} 校验失败：{length} 字节，sha256 {sha256}");
+                            break;
+                        }
+                        if target.exists() {
+                            fs::remove_file(&target)?;
+                        }
+                        fs::rename(&part, &target)?;
+                        write_marker(&target, &sha256)?;
+                        return Ok(());
                     }
-                    last_error = format!("{url}：{error}");
+                    Err(error) => {
+                        if cancelled.load(Ordering::Relaxed) {
+                            let _ = fs::remove_file(&part);
+                            return Err(CoreError::Message("下载已取消".into()));
+                        }
+                        crate::log::debug(&format!(
+                            "models: {} 走 {} 失败：{error}",
+                            file.relative_path,
+                            host_of(url)
+                        ));
+                        last_error = format!("{url}：{error}");
+                    }
                 }
             }
         }
@@ -565,10 +602,105 @@ impl ModelStore {
         )))
     }
 
+    /// 分窗下载到 `.part`：已有的部分用 `Range` 接着补，源不认 Range 就整份流。
     fn fetch(
         &self,
         client: &reqwest::blocking::Client,
+        whole_client: &reqwest::blocking::Client,
         url: &str,
+        file: &ModelFile,
+        part: &Path,
+        done_before: u64,
+        total: u64,
+        progress: &mut dyn FnMut(u64, u64),
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        let mut have = fs::metadata(part).map(|meta| meta.len()).unwrap_or(0);
+        if have > file.max_size() {
+            let _ = fs::remove_file(part);
+            have = 0;
+        }
+        progress(done_before + have, total);
+        let size = file.size();
+        while have < size && !file.fits(have) {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(CoreError::Message("下载已取消".into()));
+            }
+            let start = have;
+            let end = (start + WINDOW_BYTES - 1).min(size - 1);
+            let mut response = client
+                .get(url)
+                .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
+                .send()
+                .map_err(|error| CoreError::Message(format!("网络错误：{error}")))?;
+            let status = response.status();
+            if status.as_u16() == 416 {
+                // 这个源没有更多字节了，交给外面的大小与哈希校验判定。
+                break;
+            }
+            if status.as_u16() == 200 {
+                return self.stream_whole(
+                    whole_client,
+                    url,
+                    file,
+                    part,
+                    done_before,
+                    total,
+                    progress,
+                    cancelled,
+                );
+            }
+            if !status.is_success() {
+                return Err(CoreError::Message(format!("HTTP {}", status.as_u16())));
+            }
+            let mut out = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(part)?;
+            let mut buffer = vec![0u8; 1 << 16];
+            let mut written = 0u64;
+            loop {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err(CoreError::Message("下载已取消".into()));
+                }
+                let n = response
+                    .read(&mut buffer)
+                    .map_err(|error| CoreError::Message(format!("读取响应失败：{error}")))?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buffer[..n])?;
+                written += n as u64;
+                have += n as u64;
+                progress(done_before + have, total);
+            }
+            out.flush()?;
+            let expected = end - start + 1;
+            if written < expected {
+                if end == size - 1 {
+                    // 源上的文件比当前版本小（上游重新导出过），到这就是文件尾，交给哈希校验判定。
+                    break;
+                }
+                return Err(CoreError::Message(format!(
+                    "连接中断：本窗 {written}/{expected} 字节"
+                )));
+            }
+        }
+        if file.fits(have) {
+            Ok(())
+        } else {
+            Err(CoreError::Message(format!(
+                "下载不完整：{have} / {size} 字节"
+            )))
+        }
+    }
+
+    /// 源不认 Range 时的兜底：整份流完，不带窗口超时。
+    fn stream_whole(
+        &self,
+        client: &reqwest::blocking::Client,
+        url: &str,
+        file: &ModelFile,
         part: &Path,
         done_before: u64,
         total: u64,
@@ -603,8 +735,23 @@ impl ModelStore {
             progress(done_before + got, total);
         }
         out.flush()?;
-        Ok(())
+        if file.fits(got) {
+            Ok(())
+        } else {
+            Err(CoreError::Message(format!(
+                "下载不完整：{got} / {} 字节",
+                file.size()
+            )))
+        }
     }
+}
+
+/// 日志里只写主机名，避免把带 token 的完整地址落盘。
+fn host_of(url: &str) -> &str {
+    url.split("://")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or(url)
 }
 
 /// 在旁边写 `文件名.ok`，内容是校验通过的哈希。
@@ -675,6 +822,50 @@ mod tests {
             // 错一个字节就不接受。
             assert!(!file.matches(file.size() + 1, file.versions[0].sha256));
         }
+    }
+
+    #[test]
+    fn every_model_file_can_fall_back_to_a_china_mirror() {
+        // 官方源在国内经常连不上：默认先走镜像，官方地址留着兜底。
+        for file in SENSE_VOICE_FILES
+            .iter()
+            .chain(WHISPER_BASE_FILES)
+            .chain(WHISPER_SMALL_FILES)
+            .chain(SHARED_FILES)
+            .chain(DIARIZATION_FILES)
+        {
+            let ordered = order_urls(file.urls, true);
+            assert!(
+                is_china_mirror_url(ordered[0]),
+                "{} 没有可用的国内镜像",
+                file.relative_path
+            );
+            assert!(ordered.len() > 1, "{} 只有一个下载地址", file.relative_path);
+        }
+    }
+
+    #[test]
+    fn resume_bound_covers_every_accepted_version() {
+        let file = SHARED_FILES
+            .iter()
+            .find(|file| file.versions.len() > 1)
+            .expect("声纹模型应有两个可接受版本");
+        assert_eq!(
+            file.max_size(),
+            file.versions.iter().map(|version| version.size).max().unwrap()
+        );
+        // 续传上界不能只看当前版本，否则旧版本会被当成「下超了」删掉。
+        assert!(file.fits(file.size() - 1));
+        assert!(file.max_size() >= file.size() - 1);
+    }
+
+    #[test]
+    fn logs_only_the_host() {
+        assert_eq!(
+            host_of("https://hf-mirror.com/csukuangfj/x/resolve/main/model.onnx"),
+            "hf-mirror.com"
+        );
+        assert_eq!(host_of("not-a-url"), "not-a-url");
     }
 
     #[test]
