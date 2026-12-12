@@ -96,6 +96,7 @@ impl ModelFile {
     }
 }
 
+const VAD_FILE: &str = "silero_vad.onnx";
 const SPEAKER_FILE: &str = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx";
 /// 整场重新分人用的 pyannote 3.0 分段模型。
 const SEGMENTATION_FILE: &str = "sherpa-onnx-pyannote-segmentation-3-0.onnx";
@@ -254,6 +255,27 @@ pub fn files_for(model: AsrModel) -> Vec<&'static ModelFile> {
     own.iter().chain(SHARED_FILES.iter()).collect()
 }
 
+/// 断句模型（Silero VAD），随任一识别模型一起下载。
+pub fn vad_files() -> Vec<&'static ModelFile> {
+    SHARED_FILES
+        .iter()
+        .filter(|file| file.relative_path == VAD_FILE)
+        .collect()
+}
+
+/// 声纹模型（CAM++），随任一识别模型一起下载。
+pub fn speaker_files() -> Vec<&'static ModelFile> {
+    SHARED_FILES
+        .iter()
+        .filter(|file| file.relative_path == SPEAKER_FILE)
+        .collect()
+}
+
+/// 会后整场重新分人的分段模型，只在用到时下载。
+pub fn diarization_files() -> Vec<&'static ModelFile> {
+    DIARIZATION_FILES.iter().collect()
+}
+
 /// 是否是国内镜像地址（用于优先顺序）。
 pub fn is_china_mirror_url(url: &str) -> bool {
     let host = url
@@ -346,26 +368,26 @@ impl ModelStore {
         prefer_china_mirror: bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<()> {
-        let total: u64 = DIARIZATION_FILES.iter().map(|file| file.size()).sum();
-        let mut done = 0u64;
-        for file in DIARIZATION_FILES {
-            if self.file_ready(file) {
-                done += file.size();
-                progress(done, total);
-                continue;
-            }
-            self.download_file(
-                file,
-                prefer_china_mirror,
-                done,
-                total,
-                progress,
-                &AtomicBool::new(false),
-            )?;
-            done += file.size();
-            progress(done, total);
-        }
-        Ok(())
+        self.ensure_files_with_cancel(
+            &diarization_files(),
+            prefer_china_mirror,
+            progress,
+            &AtomicBool::new(false),
+        )
+    }
+
+    /// 补齐声纹模型（CAM++，约 28 MB）；通常随识别模型一起下载，这里供单独修复。
+    pub fn ensure_speaker(
+        &self,
+        prefer_china_mirror: bool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<()> {
+        self.ensure_files_with_cancel(
+            &speaker_files(),
+            prefer_china_mirror,
+            progress,
+            &AtomicBool::new(false),
+        )
     }
 
     /// 只补齐 Silero VAD（约 1.8 MB），用于先验证断句而不下载整套识别模型。
@@ -374,23 +396,45 @@ impl ModelStore {
         prefer_china_mirror: bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<()> {
-        let file = SHARED_FILES
-            .iter()
-            .find(|file| file.relative_path == "silero_vad.onnx")
-            .ok_or_else(|| CoreError::Message("VAD 文件清单缺失".into()))?;
-        let total = file.size();
-        if self.file_ready(file) {
-            progress(total, total);
-            return Ok(());
-        }
-        self.download_file(
-            file,
+        self.ensure_files_with_cancel(
+            &vad_files(),
             prefer_china_mirror,
-            0,
-            total,
             progress,
             &AtomicBool::new(false),
         )
+    }
+
+    /// 下载一组模型文件；界面上的取消对任何模型都有效。
+    pub fn ensure_files_with_cancel(
+        &self,
+        files: &[&ModelFile],
+        prefer_china_mirror: bool,
+        progress: &mut dyn FnMut(u64, u64),
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        let total: u64 = files.iter().map(|file| file.size()).sum();
+        let mut done_before = 0u64;
+        for file in files {
+            if cancelled.load(Ordering::Relaxed) {
+                return Err(CoreError::Message("下载已取消".into()));
+            }
+            if self.file_ready(file) {
+                done_before += file.size();
+                progress(done_before, total);
+                continue;
+            }
+            self.download_file(
+                file,
+                prefer_china_mirror,
+                done_before,
+                total,
+                progress,
+                cancelled,
+            )?;
+            done_before += file.size();
+            progress(done_before, total);
+        }
+        Ok(())
     }
 
     /// 已经校验完成的大小，用于进度条与「已下载多少」。
@@ -430,33 +474,11 @@ impl ModelStore {
         progress: &mut dyn FnMut(u64, u64),
         cancelled: &AtomicBool,
     ) -> Result<()> {
-        let files = files_for(model);
-        let total: u64 = files.iter().map(|file| file.size()).sum();
-        let mut done_before = 0u64;
-        for file in files {
-            if cancelled.load(Ordering::Relaxed) {
-                return Err(CoreError::Message("下载已取消".into()));
-            }
-            if self.file_ready(file) {
-                done_before += file.size();
-                progress(done_before, total);
-                continue;
-            }
-            self.download_file(
-                file,
-                prefer_china_mirror,
-                done_before,
-                total,
-                progress,
-                cancelled,
-            )?;
-            done_before += file.size();
-            progress(done_before, total);
-        }
-        Ok(())
+        self.ensure_files_with_cancel(&files_for(model), prefer_china_mirror, progress, cancelled)
     }
 
-    fn file_ready(&self, file: &ModelFile) -> bool {
+    /// 单个模型文件是否已就绪：大小匹配且有 `.ok` 校验标记。
+    pub fn file_ready(&self, file: &ModelFile) -> bool {
         let path = self.path_of(file.relative_path);
         fs::metadata(&path)
             .map(|meta| file.fits(meta.len()))
@@ -689,6 +711,26 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("下载已取消"), "{error}");
+    }
+
+    #[test]
+    fn auxiliary_models_have_their_own_listings() {
+        assert_eq!(vad_files().len(), 1);
+        assert_eq!(speaker_files().len(), 1);
+        assert_eq!(diarization_files().len(), 1);
+        // 断句与声纹同时属于识别模型，单独列出来是为了显示状态与修复。
+        let sense = files_for(AsrModel::SenseVoice);
+        assert!(sense
+            .iter()
+            .any(|file| file.relative_path == "silero_vad.onnx"));
+        assert!(sense.iter().any(|file| file.relative_path
+            == speaker_files()[0].relative_path));
+        // 分段模型不拖累识别模型的下载体积。
+        assert!(sense
+            .iter()
+            .all(|file| !diarization_files()
+                .iter()
+                .any(|extra| extra.relative_path == file.relative_path)));
     }
 
     #[test]

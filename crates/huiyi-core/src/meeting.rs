@@ -46,6 +46,8 @@ pub struct MeetingOptions {
     pub dst_lang: String,
     /// 有翻译器时，正式句子写回译文，正在说的话按秒刷新草稿译文。
     pub translator: Option<Translator>,
+    /// 字幕翻译开关；会中可以在实时面板随时打开或关掉。
+    pub translate: bool,
     /// 会后保留本地录音（两路 WAV，混成单声道后归档）。
     pub keep_audio: bool,
     /// 线下多人会议：麦克风里的每个人按声音分人，而不是整路算「我」。
@@ -57,6 +59,7 @@ impl MeetingOptions {
         Self {
             dst_lang: dst_lang.into(),
             translator: None,
+            translate: false,
             keep_audio: false,
             mode: MeetingMode::Online,
         }
@@ -145,6 +148,7 @@ pub struct MeetingController {
     last_save: Instant,
     dst_lang: String,
     mode: MeetingMode,
+    translate: bool,
     translator: Option<TranslationWorker>,
     /// 本地录音；没有开启「保留录音」时为 None。
     recorder: Option<Recorder>,
@@ -198,6 +202,7 @@ impl MeetingController {
             last_save: Instant::now(),
             dst_lang: options.dst_lang,
             mode: options.mode,
+            translate: options.translate,
             translator,
             recorder,
             last_partial: None,
@@ -283,6 +288,24 @@ impl MeetingController {
 
     pub fn mic_enabled(&self) -> bool {
         self.listen.mic_enabled()
+    }
+
+    /// 实时面板里改译入语言；已经写下的行保持原译文，只影响之后的新句子。
+    pub fn set_target(&mut self, dst_lang: String) {
+        self.dst_lang = dst_lang;
+    }
+
+    pub fn target(&self) -> &str {
+        &self.dst_lang
+    }
+
+    /// 实时面板里随时打开或关掉字幕翻译；关掉后不再发新的翻译请求。
+    pub fn set_translation(&mut self, enabled: bool) {
+        self.translate = enabled;
+    }
+
+    pub fn translation_enabled(&self) -> bool {
+        self.translate
     }
 
     /// 结束会议：把还在说的内容识别完、翻完、写盘；空会议直接删掉。
@@ -377,6 +400,9 @@ impl MeetingController {
 
     /// 提交正式句子的翻译；草稿每秒最多一次、且同时只有一条在飞。
     fn submit_draft(&mut self, seq: u64, text: &str, lang: &str) {
+        if !self.translate {
+            return;
+        }
         let Some(worker) = self.translator.as_ref() else {
             return;
         };
@@ -404,6 +430,9 @@ impl MeetingController {
     }
 
     fn submit_line_translation(&self, line: &TranscriptLine) {
+        if !self.translate {
+            return;
+        }
         let Some(worker) = self.translator.as_ref() else {
             return;
         };

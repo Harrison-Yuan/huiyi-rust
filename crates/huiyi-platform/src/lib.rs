@@ -5,6 +5,7 @@ pub mod floating;
 pub mod keychain;
 #[cfg(target_os = "macos")]
 pub mod hotkey;
+pub mod locale;
 pub mod login_item;
 pub mod mic;
 pub mod mic_users;
@@ -18,6 +19,7 @@ pub mod system_audio;
 pub use apps::{running_meeting_apps, MeetingApp};
 pub use floating::{FloatingOptions, configure as configure_floating};
 pub use keychain::KeychainStore;
+pub use locale::system_language;
 pub use mic::{MicEvent, MicMonitor};
 pub use mic_users::{MicUsage, MicUser, mic_usage};
 pub use permissions::{HotkeyPermissions, MediaPermissions,

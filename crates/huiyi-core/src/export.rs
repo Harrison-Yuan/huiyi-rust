@@ -14,6 +14,8 @@ use std::path::Path;
 pub enum ExportFormat {
     Markdown,
     Text,
+    /// 只读分享页：单文件 HTML，收件人不用装会译。
+    Html,
     /// 双语字幕（原文 + 译文）
     Srt,
     /// 只导出原文
@@ -27,6 +29,7 @@ impl ExportFormat {
         match id.trim().to_ascii_lowercase().as_str() {
             "md" | "markdown" => Some(Self::Markdown),
             "txt" | "text" => Some(Self::Text),
+            "html" | "share" => Some(Self::Html),
             "srt" | "srt-bilingual" => Some(Self::Srt),
             "srt-source" | "srt-src" => Some(Self::SrtSource),
             "vtt" | "vtt-bilingual" => Some(Self::Vtt),
@@ -38,6 +41,7 @@ impl ExportFormat {
         match self {
             Self::Markdown => "md",
             Self::Text => "txt",
+            Self::Html => "html",
             Self::Srt => "srt",
             Self::SrtSource => "srt-source",
             Self::Vtt => "vtt",
@@ -48,6 +52,7 @@ impl ExportFormat {
         match self {
             Self::Markdown => "md",
             Self::Text => "txt",
+            Self::Html => "html",
             Self::Srt | Self::SrtSource => "srt",
             Self::Vtt => "vtt",
         }
@@ -57,6 +62,7 @@ impl ExportFormat {
         match self {
             Self::Markdown => "Markdown",
             Self::Text => "纯文本",
+            Self::Html => "分享页",
             Self::Srt => "双语字幕",
             Self::SrtSource => "原文字幕",
             Self::Vtt => "双语 WebVTT",
@@ -311,6 +317,178 @@ pub fn text(session: &Session) -> String {
     out
 }
 
+/// 只读分享页：单文件 HTML，收件人不用装会译，双击就能在浏览器里看。
+pub fn html(session: &Session) -> String {
+    let title = escape(&session.display_title());
+    let labels = speakers::labels(session, Default::default());
+    let mut out = String::new();
+    out.push_str("<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n");
+    out.push_str("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n");
+    out.push_str(&format!("<title>{title}</title>\n<style>\n{}\n</style>\n</head>\n<body>\n", HTML_STYLE));
+    out.push_str("<main>\n<header>\n");
+    out.push_str(&format!("<h1>{title}</h1>\n"));
+    out.push_str(&format!(
+        "<p class=\"meta\">{} · 时长 {}</p>\n</header>\n",
+        escape(&when(session.started_at)),
+        clock(session.duration_seconds())
+    ));
+
+    if let Some(notes) = session.notes.as_ref().filter(|notes| !is_empty(notes)) {
+        if !notes.summary.is_empty() {
+            out.push_str(&format!(
+                "<p class=\"lead\">{}</p>\n",
+                escape(&notes.summary)
+            ));
+        }
+        if !notes.topics.is_empty() {
+            out.push_str("<section>\n<h2>议题</h2>\n");
+            for topic in &notes.topics {
+                let heading = if topic.title.is_empty() {
+                    "议题"
+                } else {
+                    topic.title.as_str()
+                };
+                out.push_str(&format!(
+                    "<h3>{} · {}</h3>\n",
+                    at(session.started_at, topic.start),
+                    escape(heading)
+                ));
+                if !topic.summary.is_empty() {
+                    out.push_str(&format!("<p>{}</p>\n", escape(&topic.summary)));
+                }
+                if !topic.points.is_empty() {
+                    out.push_str("<ul>\n");
+                    for point in &topic.points {
+                        out.push_str(&format!("<li>{}</li>\n", escape(point)));
+                    }
+                    out.push_str("</ul>\n");
+                }
+            }
+            out.push_str("</section>\n");
+        }
+        if !notes.conclusions.is_empty() {
+            out.push_str("<section>\n<h2>已经定下的</h2>\n");
+            render_html_items(&mut out, &notes.conclusions);
+            out.push_str("</section>\n");
+        }
+        if !notes.todos.is_empty() {
+            out.push_str("<section>\n<h2>待办事项</h2>\n<ul class=\"todos\">\n");
+            for item in &notes.todos {
+                out.push_str(&format!("<li>{}{}</li>\n", escape(&item.text), html_extra(item)));
+            }
+            out.push_str("</ul>\n</section>\n");
+        }
+        if let Some(sections) = notes.sections.as_ref() {
+            for section in sections {
+                if section.items.is_empty() {
+                    continue;
+                }
+                out.push_str(&format!("<section>\n<h2>{}</h2>\n", escape(&section.title)));
+                render_html_items(&mut out, &section.items);
+                out.push_str("</section>\n");
+            }
+        }
+    }
+
+    if let Some(user_notes) = session
+        .user_notes
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        out.push_str(&format!(
+            "<section>\n<h2>我的笔记</h2>\n<p class=\"notes\">{}</p>\n</section>\n",
+            escape(user_notes)
+        ));
+    }
+
+    out.push_str("<section>\n<h2>逐字稿</h2>\n<ol class=\"transcript\">\n");
+    for line in &session.lines {
+        out.push_str(&format!(
+            "<li><span class=\"time\">{}</span><span class=\"who\">{}</span>",
+            clock(line.t),
+            escape(&labels.of(line))
+        ));
+        if line.starred == Some(true) {
+            out.push_str("<span class=\"star\">★</span>");
+        }
+        out.push_str(&format!("<p>{}</p>", escape(&line.src)));
+        if let Some(dst) = line.dst.as_deref().filter(|dst| !dst.is_empty()) {
+            out.push_str(&format!("<p class=\"dst\">{}</p>", escape(dst)));
+        }
+        out.push_str("</li>\n");
+    }
+    out.push_str("</ol>\n</section>\n");
+    out.push_str("<footer>由会译 Meetra 生成</footer>\n</main>\n</body>\n</html>\n");
+    out
+}
+
+fn render_html_items(out: &mut String, items: &[NoteItem]) {
+    out.push_str("<ul>\n");
+    for item in items {
+        out.push_str(&format!("<li>{}{}</li>\n", escape(&item.text), html_extra(item)));
+    }
+    out.push_str("</ul>\n");
+}
+
+/// 负责人与截止时间跟在事项后面，空的不显示。
+fn html_extra(item: &NoteItem) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(owner) = item.owner.as_deref().filter(|text| !text.is_empty()) {
+        parts.push(escape(owner));
+    }
+    if let Some(due) = item.due.as_deref().filter(|text| !text.is_empty()) {
+        parts.push(format!("截止 {}", escape(due)));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("<span class=\"extra\">{}</span>", parts.join(" · "))
+    }
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+const HTML_STYLE: &str = "\
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 48px 20px; background: #f4f3ee; color: #14161c;
+  font: 16px/1.7 -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Microsoft YaHei\", sans-serif; }
+main { max-width: 760px; margin: 0 auto; }
+header h1 { margin: 0 0 6px; font-size: 30px; line-height: 1.25; letter-spacing: -0.02em; }
+.meta, footer { color: #9ba1ac; font-size: 13px; }
+.lead { font-size: 18px; line-height: 1.6; color: #3a3f4a; border-left: 3px solid #3d4ae8; padding-left: 16px; }
+section { margin-top: 32px; }
+h2 { font-size: 18px; margin: 0 0 12px; }
+h3 { font-size: 15px; margin: 20px 0 6px; }
+ul { padding-left: 20px; margin: 8px 0; }
+li { margin: 4px 0; }
+.extra { margin-left: 8px; color: #666c78; font-size: 13px; }
+.notes { white-space: pre-wrap; }
+.transcript { list-style: none; padding: 0; }
+.transcript li { padding: 10px 0; border-top: 1px solid #e7e5df; }
+.transcript p { margin: 2px 0 0; }
+.time { color: #9ba1ac; font-size: 12px; margin-right: 8px; }
+.who { font-size: 12px; font-weight: 600; color: #666c78; }
+.star { margin-left: 6px; color: #c87a25; }
+.dst { color: #3d4ae8; }
+footer { margin-top: 40px; border-top: 1px solid #e7e5df; padding-top: 16px; }
+@media print { body { background: #fff; padding: 0; } }
+";
+
 /// SRT / VTT 字幕；时间轴单调不重叠。
 pub fn subtitles(session: &Session, format: ExportFormat, include_speaker: bool) -> String {
     let vtt = format == ExportFormat::Vtt;
@@ -425,6 +603,7 @@ pub fn render(session: &Session, format: ExportFormat) -> String {
     match format {
         ExportFormat::Markdown => markdown(session),
         ExportFormat::Text => text(session),
+        ExportFormat::Html => html(session),
         ExportFormat::Srt | ExportFormat::SrtSource | ExportFormat::Vtt => {
             subtitles(session, format, false)
         }
@@ -537,6 +716,21 @@ mod tests {
     }
 
     #[test]
+    fn html_share_page_escapes_and_keeps_translation() {
+        let mut session = sample();
+        session.title = "Q3 <发布> & 复盘".into();
+        session.lines[0].src = "<script>alert(1)</script>".into();
+        session.lines[0].dst = Some("把原文当代码？".into());
+        let out = html(&session);
+        assert!(out.starts_with("<!doctype html>"));
+        assert!(out.contains("<title>Q3 &lt;发布&gt; &amp; 复盘</title>"), "{out}");
+        assert!(!out.contains("<script>alert(1)</script>"));
+        assert!(out.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(out.contains("<p class=\"dst\">把原文当代码？</p>"));
+        assert!(out.contains("<footer>由会译 Meetra 生成</footer>"));
+    }
+
+    #[test]
     fn srt_is_numbered_and_monotonic() {
         let out = subtitles(&sample(), ExportFormat::Srt, false);
         // 第一句结束时间被下一句开头（6.5 秒）截断，字幕不重叠。
@@ -590,6 +784,7 @@ mod tests {
             Some(ExportFormat::SrtSource)
         );
         assert_eq!(ExportFormat::parse("vtt"), Some(ExportFormat::Vtt));
+        assert_eq!(ExportFormat::parse("share"), Some(ExportFormat::Html));
         assert_eq!(ExportFormat::parse("docx"), None);
         assert_eq!(ExportFormat::Vtt.extension(), "vtt");
     }

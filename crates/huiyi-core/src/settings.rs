@@ -178,7 +178,8 @@ impl Default for AppSettings {
             listen_mic: true,
             listen_mic_id: None,
             hide_from_captures: false,
-            translation_on: false,
+            // 双语是「会译」的核心卖点：默认就翻，免费机翻无需配置；不想发文字出去可在实时面板关掉。
+            translation_on: true,
             machine_translator: "auto".into(),
             speaker_voices: true,
             redo_speakers: true,
@@ -231,6 +232,31 @@ impl AppSettings {
             .or_else(|| self.providers.first())
     }
 
+    /// 字幕译成哪门语言：「跟随系统」由调用方把系统首选语言传进来，领域层不碰平台。
+    pub fn subtitle_language(&self, system: &str) -> String {
+        let code = self.target.trim();
+        if code.eq_ignore_ascii_case("auto") {
+            system.to_string()
+        } else {
+            code.to_string()
+        }
+    }
+
+    /// 同传译成哪门语言。默认 `auto` 取一门和你不同的常用语言：
+    /// 中文系统说英语，其它系统说简体中文。
+    pub fn speak_language(&self, system: &str) -> String {
+        let code = self.speak_target.trim();
+        if code.eq_ignore_ascii_case("auto") {
+            if system.starts_with("zh") {
+                "en".into()
+            } else {
+                "zh-CN".into()
+            }
+        } else {
+            code.to_string()
+        }
+    }
+
     pub fn load(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
             Ok(text) => match serde_json::from_str::<Self>(&text) {
@@ -280,6 +306,23 @@ mod tests {
         assert_eq!(settings.default_template_id, "general");
         assert_eq!(settings.speak_key, SpeakKey::RightOption);
         assert_eq!(settings.meeting_mode, MeetingMode::Online);
+        // 双语是默认体验：新装用户第一场会议就该看到译文。
+        assert!(settings.translation_on);
+    }
+
+    #[test]
+    fn auto_languages_follow_the_system() {
+        let mut settings = AppSettings::default();
+        // 字幕方向：「跟随系统」解析成系统首选语言。
+        assert_eq!(settings.subtitle_language("ja-JP"), "ja-JP");
+        settings.target = "zh-TW".into();
+        assert_eq!(settings.subtitle_language("en-US"), "zh-TW");
+
+        // 同传方向：默认挑一门和我的语言不同的常用语言。
+        assert_eq!(AppSettings::default().speak_language("zh-Hans-CN"), "en");
+        assert_eq!(AppSettings::default().speak_language("en-US"), "zh-CN");
+        settings.speak_target = "ja".into();
+        assert_eq!(settings.speak_language("en-US"), "ja");
     }
 
     #[test]

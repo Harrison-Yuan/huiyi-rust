@@ -141,6 +141,8 @@ struct AppInfo {
     models_dir: String,
     sessions_dir: String,
     system_audio: String,
+    /// 系统首选语言，界面上把「跟随系统」显示成具体语言。
+    system_language: String,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -552,6 +554,7 @@ fn app_info(state: State<'_, AppState>) -> AppInfo {
         models_dir: state.paths.models().display().to_string(),
         sessions_dir: state.paths.sessions().display().to_string(),
         system_audio: system_audio.into(),
+        system_language: huiyi_platform::system_language(),
     }
 }
 
@@ -860,7 +863,7 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
     let model = AsrModel::parse(&settings.asr_model);
     if !models.is_ready(model) {
         return Err(format!(
-            "{} 的识别模型还没下载，请在「设置 → 界面与收听 → 识别模型」里点「下载模型」",
+            "{} 的识别模型还没下载，请在「设置 → 常规 → 本机模型」里点「下载模型」",
             model.display_name()
         ));
     }
@@ -879,12 +882,9 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
     )
     .map_err(|error| error.to_string())?;
     let store = SessionStore::open(state.paths.sessions()).map_err(|error| error.to_string())?;
-    let dst_lang = if settings.target.eq_ignore_ascii_case("auto") {
-        "zh-CN".to_string()
-    } else {
-        settings.target.clone()
-    };
-    let translator = if settings.translation_on {
+    let dst_lang = settings.subtitle_language(&huiyi_platform::system_language());
+    // 翻译器一直备好：会中在实时面板打开翻译时不用重开会议；关着时不发任何请求。
+    let translator = {
         let key = settings
             .active_provider()
             .and_then(|provider| state.keys.read(&provider.id).ok().flatten());
@@ -893,8 +893,6 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
             key,
         });
         Some(Translator::new(settings.machine_translator.clone(), ai))
-    } else {
-        None
     };
     let mut controller = MeetingController::start(
         store,
@@ -902,6 +900,7 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
         MeetingOptions {
             dst_lang,
             translator,
+            translate: settings.translation_on,
             keep_audio: settings.keep_audio,
             mode: settings.meeting_mode,
         },
@@ -959,6 +958,34 @@ fn set_meeting_mic(enabled: bool, state: State<'_, AppState>) -> Result<bool, St
     let controller = guard.as_mut().ok_or("当前没有进行中的会议")?;
     controller.set_mic_enabled(enabled);
     Ok(controller.mic_enabled())
+}
+
+/// 会中随时开关字幕翻译；界面同时把选择写进设置，下一场会议沿用。
+#[tauri::command]
+fn set_meeting_translation(enabled: bool, state: State<'_, AppState>) -> Result<bool, String> {
+    let mut guard = state
+        .meeting
+        .lock()
+        .map_err(|_| "会议状态被占用".to_string())?;
+    let controller = guard.as_mut().ok_or("当前没有进行中的会议")?;
+    controller.set_translation(enabled);
+    Ok(controller.translation_enabled())
+}
+
+/// 会中改译入语言：只影响之后的新句子，已经写下的译文不动。
+#[tauri::command]
+fn set_meeting_target(dst_lang: String, state: State<'_, AppState>) -> Result<String, String> {
+    let dst_lang = dst_lang.trim().to_string();
+    if dst_lang.is_empty() {
+        return Err("目标语言不能为空".to_string());
+    }
+    let mut guard = state
+        .meeting
+        .lock()
+        .map_err(|_| "会议状态被占用".to_string())?;
+    let controller = guard.as_mut().ok_or("当前没有进行中的会议")?;
+    controller.set_target(dst_lang);
+    Ok(controller.target().to_string())
 }
 
 #[tauri::command]
@@ -1034,10 +1061,8 @@ fn notes_setup(
     }
     let language_code = if !settings.notes_language.eq_ignore_ascii_case("auto") {
         settings.notes_language.clone()
-    } else if !settings.target.eq_ignore_ascii_case("auto") {
-        settings.target.clone()
     } else {
-        "zh-CN".to_string()
+        settings.subtitle_language(&huiyi_platform::system_language())
     };
     let language = huiyi_core::translate::english_name(&language_code).to_string();
     Some((config, settings.default_template_id.clone(), language))
@@ -1099,11 +1124,7 @@ fn spawn_rediarize(app: &AppHandle, state: &AppState, session: Session) -> bool 
         mirror: settings.china_mirror,
         translate: settings.translation_on,
         preference: settings.machine_translator.clone(),
-        dst_lang: if settings.target.eq_ignore_ascii_case("auto") {
-            "zh-CN".to_string()
-        } else {
-            settings.target.clone()
-        },
+        dst_lang: settings.subtitle_language(&huiyi_platform::system_language()),
         ai: settings.active_provider().map(|provider| AiConfig {
             provider: provider.clone(),
             key: state.keys.read(&provider.id).ok().flatten(),
@@ -1131,6 +1152,8 @@ fn rediarize_meeting(
     if !models.is_diarization_ready() {
         if let Err(error) = models.ensure_diarization(job.mirror, &mut |_, _| {}) {
             huiyi_core::log::debug(format!("rediarize: 分段模型下载失败 ({error})"));
+            // 不要让用户以为重分人成功；界面据此提示去「本机模型」重试。
+            let _ = app.emit("model-error", "diarization");
             return session;
         }
     }
@@ -1759,7 +1782,7 @@ struct ModelFileStatus {
 #[tauri::command]
 fn model_status() -> Vec<ModelFileStatus> {
     let store = ModelStore::from_paths();
-    AsrModel::ALL
+    let mut list: Vec<ModelFileStatus> = AsrModel::ALL
         .iter()
         .map(|model| ModelFileStatus {
             id: model.id(),
@@ -1768,7 +1791,36 @@ fn model_status() -> Vec<ModelFileStatus> {
             verified_bytes: store.verified_bytes_for(*model),
             total_bytes: store.total_bytes_for(*model),
         })
-        .collect()
+        .collect();
+    // 断句、声纹随识别模型下载；分段模型会后按需下载，都在「本机模型」里给出状态。
+    for (id, name, files) in [
+        ("vad", "Silero VAD（断句）", huiyi_core::models::vad_files()),
+        (
+            "speaker",
+            "CAM++（区分发言人）",
+            huiyi_core::models::speaker_files(),
+        ),
+        (
+            "diarization",
+            "pyannote（会后整场分人）",
+            huiyi_core::models::diarization_files(),
+        ),
+    ] {
+        let total_bytes: u64 = files.iter().map(|file| file.size()).sum();
+        let verified_bytes: u64 = files
+            .iter()
+            .filter(|file| store.file_ready(file))
+            .map(|file| file.size())
+            .sum();
+        list.push(ModelFileStatus {
+            id,
+            name,
+            ready: verified_bytes == total_bytes,
+            verified_bytes,
+            total_bytes,
+        });
+    }
+    list
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -1792,7 +1844,6 @@ fn download_model(
     model: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let model = AsrModel::parse(&model);
     let prefer_mirror = state
         .settings
         .lock()
@@ -1804,9 +1855,20 @@ fn download_model(
         *slot = Some(Arc::clone(&cancel));
     }
     let handle = app.clone();
-    let id = model.id().to_string();
-    let result = store.ensure_with_cancel(
-        model,
+    let (id, files) = match model.trim() {
+        "vad" => ("vad".to_string(), huiyi_core::models::vad_files()),
+        "speaker" => ("speaker".to_string(), huiyi_core::models::speaker_files()),
+        "diarization" => (
+            "diarization".to_string(),
+            huiyi_core::models::diarization_files(),
+        ),
+        other => {
+            let model = AsrModel::parse(other);
+            (model.id().to_string(), huiyi_core::models::files_for(model))
+        }
+    };
+    let result = store.ensure_files_with_cancel(
+        &files,
         prefer_mirror,
         &mut |downloaded, total| {
             let _ = handle.emit(
@@ -1824,9 +1886,7 @@ fn download_model(
         *slot = None;
     }
     result.map_err(|error| error.to_string())?;
-    let _ = app.emit("model-ready", ModelReadyPayload {
-        model: model.id().into(),
-    });
+    let _ = app.emit("model-ready", ModelReadyPayload { model: id });
     Ok(())
 }
 
@@ -2331,7 +2391,7 @@ fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, St
     let model = AsrModel::parse(&settings.asr_model);
     if !models.is_ready(model) {
         return Err(format!(
-            "{} 的识别模型还没下载，请在「设置 → 界面与收听 → 识别模型」里点「下载模型」",
+            "{} 的识别模型还没下载，请在「设置 → 常规 → 本机模型」里点「下载模型」",
             model.display_name()
         ));
     }
@@ -2348,11 +2408,8 @@ fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, St
     )
     .map_err(|error| error.to_string())?;
 
-    let dst_lang = if settings.target.eq_ignore_ascii_case("auto") {
-        "zh-CN".to_string()
-    } else {
-        settings.target.clone()
-    };
+    // 同传是「我说 → 对方听」：默认译成和我的语言不同的一门常用语言。
+    let dst_lang = settings.speak_language(&huiyi_platform::system_language());
     let src_lang = if language.eq_ignore_ascii_case("auto") {
         "auto".to_string()
     } else {
@@ -3592,6 +3649,8 @@ pub fn run() {
             start_meeting,
             pause_meeting,
             set_meeting_mic,
+            set_meeting_translation,
+            set_meeting_target,
             meeting_status,
             stop_meeting,
             play_session_line,

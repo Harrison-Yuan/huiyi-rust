@@ -481,6 +481,7 @@ fn cmd_meeting(args: &[String]) -> Result<(), String> {
         MeetingOptions {
             dst_lang,
             translator,
+            translate: options.translate,
             keep_audio: options.keep_audio,
             mode: MeetingMode::Online,
         },
