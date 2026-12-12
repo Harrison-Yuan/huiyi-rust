@@ -56,6 +56,15 @@ npm --prefix ui run dev
 
 `./scripts/cargo-macos.sh` 会补 Swift 兼容库搜索路径；`.cargo/config.toml` 里已经补了 `/usr/lib/swift` 的 rpath，一般 `cargo` 直接跑也可以。
 
+## 平台支持
+
+macOS 是主要目标平台，Windows 目前只做到「能编译、能启动」：
+
+- 能用的：会议记录、逐字稿识别与模型下载、词库、待办、纪要（配好 AI Key 后）、导出、导入（需要自备 `ffmpeg`）、托盘与单实例
+- 还没有实现的：密钥存储、系统声音采集、全局按住说话、悬浮字幕的点击穿透与防截屏、开机启动、系统通知、截图、会议应用与麦克风占用检测、系统语音合成、自动切换默认输入（虚拟麦克风）
+
+Windows 上这些能力会明确报「当前平台还不支持」，不再显示成已授权或已生效；打包目标是 NSIS，见 `src-tauri/tauri.windows.conf.json`。Windows 开发同上：装好 Rust（MSVC 工具链）后 `pnpm install && npm --prefix ui install && pnpm dev`。
+
 不打开界面的离线识别（CLI）：
 
 ```bash

@@ -63,7 +63,8 @@ pub use imp::{enabled, set};
 
 #[cfg(not(target_os = "macos"))]
 pub fn set(_enabled: bool) -> Result<(), String> {
-    Ok(())
+    // 其它平台还没接开机启动，返回错误而不是假装成功，否则界面开关会自己弹回去。
+    Err("当前平台还不支持开机启动".into())
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -7,6 +7,7 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use huiyi_core::routing;
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 /// BlackHole 官方下载页。
@@ -35,8 +36,15 @@ pub struct VirtualMicInfo {
 
 /// 麦克风还没授权时别去枚举输入设备：CoreAudio 会先把系统授权框弹出来，
 /// 而我们要把授权留给首次启动引导和设置页，不让它在冷启动时抢先弹。
+#[cfg(target_os = "macos")]
 fn microphone_authorized() -> bool {
     crate::permissions::microphone_status() == "authorized"
+}
+
+/// 其它平台没有这种“一枚举就弹框”的行为，直接允许枚举，否则设备列表会是空的。
+#[cfg(not(target_os = "macos"))]
+fn microphone_authorized() -> bool {
+    true
 }
 
 /// 当前默认输入设备名；用于判断麦克风有没有被拔掉或切走。
@@ -77,6 +85,7 @@ pub fn devices() -> Devices {
 }
 
 /// BlackHole 驱动可执行文件的候选路径。
+#[cfg(target_os = "macos")]
 fn driver_candidates() -> Vec<PathBuf> {
     let base = "/Library/Audio/Plug-Ins/HAL";
     ["2ch", "16ch", "64ch"]
@@ -88,6 +97,12 @@ fn driver_candidates() -> Vec<PathBuf> {
                 .join(format!("BlackHole{channels}"))
         })
         .collect()
+}
+
+/// BlackHole 是 macOS 的 HAL 驱动，其它平台没有对应文件。
+#[cfg(not(target_os = "macos"))]
+fn driver_candidates() -> Vec<PathBuf> {
+    Vec::new()
 }
 
 fn driver_binary() -> Option<PathBuf> {
@@ -106,12 +121,19 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// 是否装了能切换默认输入的命令行工具。
+#[cfg(target_os = "macos")]
 pub fn switch_tool_installed() -> bool {
     Command::new("SwitchAudioSource")
         .arg("-c")
         .output()
         .map(|output| output.status.success())
         .unwrap_or(false)
+}
+
+/// 其它平台还没有对应的切换实现，如实报没有工具。
+#[cfg(not(target_os = "macos"))]
+pub fn switch_tool_installed() -> bool {
+    false
 }
 
 /// 汇总虚拟麦克风安装情况；有驱动文件时顺便算一下 SHA-256。
@@ -130,6 +152,7 @@ pub fn virtual_mic_info() -> VirtualMicInfo {
 ///
 /// macOS 没有稳定的系统命令直接改默认输入，这里用常见工具 `SwitchAudioSource`；
 /// 没装时给出明确错误，调用方提示用户手动切换即可。
+#[cfg(target_os = "macos")]
 pub fn set_default_input(name: &str) -> Result<(), String> {
     let name = name.trim();
     if name.is_empty() {
@@ -154,6 +177,18 @@ pub fn set_default_input(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// 其它平台还没接系统默认输入切换，直接说明要手动改，别假装成功。
+#[cfg(not(target_os = "macos"))]
+pub fn set_default_input(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("设备名为空".into());
+    }
+    Err(format!(
+        "当前平台还不支持自动切换默认输入；请在系统声音设置里把输入切到「{name}」"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +199,7 @@ mod tests {
         assert_eq!(hex(&[]), "");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn driver_candidates_cover_common_channels() {
         let names: Vec<String> = driver_candidates()

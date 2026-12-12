@@ -537,6 +537,13 @@ fn mic_usage() -> huiyi_platform::MicUsage {
 
 #[tauri::command]
 fn app_info(state: State<'_, AppState>) -> AppInfo {
+    let system_audio = if cfg!(target_os = "macos") {
+        "ScreenCaptureKit · 首次使用需要授权"
+    } else if cfg!(target_os = "windows") {
+        "WASAPI · Windows 版暂未实现"
+    } else {
+        "暂不支持"
+    };
     AppInfo {
         name: huiyi_core::APP_NAME.into(),
         version: huiyi_core::VERSION.into(),
@@ -544,7 +551,7 @@ fn app_info(state: State<'_, AppState>) -> AppInfo {
         data_dir: state.paths.roaming.display().to_string(),
         models_dir: state.paths.models().display().to_string(),
         sessions_dir: state.paths.sessions().display().to_string(),
-        system_audio: "ScreenCaptureKit · 首次使用需要授权".into(),
+        system_audio: system_audio.into(),
     }
 }
 

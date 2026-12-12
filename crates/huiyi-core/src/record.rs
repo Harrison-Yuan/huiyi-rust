@@ -584,25 +584,10 @@ mod tests {
         assert_eq!(prune(&reloaded, 0), 0);
     }
 
-    #[cfg(unix)]
+    // 用标准库改修改时间，Windows 上没有 `touch` 也能跑这条清理用例。
     fn filetime(path: &Path, time: SystemTime) {
-        let seconds = time
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let status = std::process::Command::new("touch")
-            .arg("-t")
-            .arg(
-                chrono::DateTime::from_timestamp(seconds, 0)
-                    .unwrap()
-                    .format("%Y%m%d%H%M")
-                    .to_string(),
-            )
-            .arg(path)
-            .status();
-        assert!(status.map(|status| status.success()).unwrap_or(false));
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        let times = std::fs::FileTimes::new().set_modified(time);
+        file.set_times(times).unwrap();
     }
-
-    #[cfg(not(unix))]
-    fn filetime(_path: &Path, _time: SystemTime) {}
 }

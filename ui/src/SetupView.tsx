@@ -17,12 +17,14 @@ const PANE_SCREEN_RECORDING = "com.apple.preference.security?Privacy_ScreenCaptu
 
 interface Props {
   settings: AppSettings;
+  /// 来自 app_info；只有 macOS 才有屏幕录制授权这回事。
+  platform?: string;
   onFinish: () => void;
 }
 
 /// 首次启动的三步：授权 → 下载识别模型 →（可选）AI 与同传。
 /// 不配置 AI 也能记录逐字稿与免费翻译，所以只有权限和模型算必需。
-export function SetupView({ settings, onFinish }: Props) {
+export function SetupView({ settings, platform, onFinish }: Props) {
   const [permissions, setPermissions] = useState<MediaPermissionStatus | null>(
     null,
   );
@@ -100,6 +102,8 @@ export function SetupView({ settings, onFinish }: Props) {
 
   const micOk = permissions?.microphone === "authorized";
   const screenOk = permissions?.screenRecording ?? false;
+  // 只有 macOS 有「屏幕录制」授权与系统声音采集，其它平台不显示这一项，免得像是没授权。
+  const isMac = platform === "macOS";
   const micLabel = permissions
     ? (MIC_LABELS[permissions.microphone] ?? permissions.microphone)
     : "检测中…";
@@ -132,19 +136,21 @@ export function SetupView({ settings, onFinish }: Props) {
               {micLabel}
             </span>
           </div>
-          <div className="status-row">
-            <span>屏幕与系统录音（听电脑里的声音）</span>
-            <span className={`pill ${screenOk ? "green" : "warn"}`}>
-              {screenLabel}
-            </span>
-          </div>
+          {isMac && (
+            <div className="status-row">
+              <span>屏幕与系统录音（听电脑里的声音）</span>
+              <span className={`pill ${screenOk ? "green" : "warn"}`}>
+                {screenLabel}
+              </span>
+            </div>
+          )}
           <div className="button-row">
             {!micOk && (
               <button className="primary" onClick={() => void requestMic()}>
                 请求麦克风授权
               </button>
             )}
-            {!screenOk && (
+            {isMac && !screenOk && (
               <button
                 className={micOk ? "primary" : "ghost"}
                 onClick={() => void requestScreen()}
@@ -158,12 +164,14 @@ export function SetupView({ settings, onFinish }: Props) {
             >
               打开麦克风设置
             </button>
-            <button
-              className="ghost"
-              onClick={() => openPane(PANE_SCREEN_RECORDING)}
-            >
-              打开屏幕录制设置
-            </button>
+            {isMac && (
+              <button
+                className="ghost"
+                onClick={() => openPane(PANE_SCREEN_RECORDING)}
+              >
+                打开屏幕录制设置
+              </button>
+            )}
             <button className="ghost" onClick={() => void refresh()}>
               重新检测
             </button>
@@ -177,7 +185,9 @@ export function SetupView({ settings, onFinish }: Props) {
           )}
           {!micOk && (
             <p className="hint">
-              麦克风没授权也能听电脑里的声音，只是听不到自己说话。
+              {isMac
+                ? "麦克风没授权也能听电脑里的声音，只是听不到自己说话。"
+                : "当前平台只能录麦克风，暂时听不到电脑里的声音。"}
             </p>
           )}
         </section>

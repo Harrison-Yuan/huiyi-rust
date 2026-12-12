@@ -701,6 +701,25 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
+## Windows 兼容：只做到能编译启动（2026-12-11）
+
+目标只是「Windows 上能起来、不显示假状态」，系统集成功能留到之后。
+
+- [x] 非 macOS 如实报告能力：`accessibility_trusted` / `screen_recording_allowed` / `request_screen_recording` 不再返回「已授权」，`media_guidance` 与 `guidance` 换成平台内文案
+- [x] 设备枚举不再被 macOS 的麦克风授权门控（`routing::microphone_authorized` 非 mac 直接放行），Windows 上输入设备列表不再恒空
+- [x] `set_default_input`、`switch_tool_installed`、BlackHole 驱动探测限定在 macOS；其它平台切换默认输入直接报「请手动切换」
+- [x] 开机启动在非 macOS 返回错误，不再「假装成功再弹回」
+- [x] `open_privacy_pane` 在 Windows 打开 `ms-settings:privacy-microphone`
+- [x] `app_info.system_audio` 按平台文案，Windows 显示「WASAPI · 暂未实现」
+- [x] 首启页与设置页的「屏幕录制」相关行/按钮只在 macOS 出现，Windows 提示只能录麦克风
+- [x] 打包目标：新增 `src-tauri/tauri.windows.conf.json`（`nsis`），macOS 仍为 `app` + `dmg`
+- [x] `record.rs` 清理用例改用 `File::set_times`，不再依赖 `touch`，Windows 上也能过
+- [x] 平台相关单测加 `cfg(target_os = "macos")`，避免在 Windows 上误判
+- 未实机验证：Windows 上的编译与启动、sherpa-onnx 的 `/MT` 预编译库与 Rust `/MD` 是否冲突、NSIS 打包
+- 后续（功能对齐，未开始）：DPAPI 密钥存储、WASAPI loopback 系统声音、RegisterHotKey 按住说话、悬浮窗穿透与防截屏、Toast 通知、Run 注册表开机启动、进程级会议应用与麦克风占用、SAPI 语音合成、内置 ffmpeg
+
+---
+
 ## 硬规则（必须一直成立）
 
 - API Key 只进 macOS Keychain，绝不进 settings、日志、导出。

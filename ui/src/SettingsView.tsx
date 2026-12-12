@@ -262,9 +262,9 @@ export function SettingsView(props: Props) {
 
         <SubtitleCard settings={settings} onChange={props.onChange} />
 
-        <HotkeyCard />
+        <HotkeyCard platform={props.info?.platform ?? ""} />
 
-        <PermissionCard />
+        <PermissionCard platform={props.info?.platform ?? ""} />
 
         <section className="card">
           <h2>纪要模板</h2>
@@ -1345,10 +1345,12 @@ const PANE_ACCESSIBILITY = "com.apple.preference.security?Privacy_Accessibility"
 const PANE_INPUT_MONITORING = "com.apple.preference.security?Privacy_ListenEvent";
 
 // 全局快捷键权限 + 麦克风占用；都是只读探测，点按钮才会跳转系统设置。
-function HotkeyCard() {
+function HotkeyCard({ platform }: { platform: string }) {
   const [status, setStatus] = useState<HotkeyStatus | null>(null);
   const [mic, setMic] = useState<MicUsage | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 辅助功能、输入监控、Carbon 兜底都是 macOS 的东西，其它平台只说明现状。
+  const isMac = platform === "macOS";
 
   const refresh = async () => {
     setError(null);
@@ -1404,20 +1406,25 @@ function HotkeyCard() {
         <span className="pill">{modeLabel}</span>
       </div>
       <p className="muted">
-        按住说话默认用右 Option，需要「辅助功能」授权；没授权时自动退回
-        Control+Option+Space 组合键（Carbon 注册，不需要额外权限，但会占用该组合键）。
+        {isMac
+          ? "按住说话默认用右 Option，需要「辅助功能」授权；没授权时自动退回 Control+Option+Space 组合键（Carbon 注册，不需要额外权限，但会占用该组合键）。"
+          : "当前平台还没有全局按住说话；窗口在前台时按住右 Alt 也能触发同传。"}
       </p>
 
-      <div className="status-row">
-        <span>辅助功能</span>
-        <span className="pill">{granted(status?.permissions.accessibility ?? null)}</span>
-      </div>
-      <div className="status-row">
-        <span>输入监控</span>
-        <span className="pill">
-          {granted(status?.permissions.inputMonitoring ?? null)}
-        </span>
-      </div>
+      {isMac && (
+        <>
+          <div className="status-row">
+            <span>辅助功能</span>
+            <span className="pill">{granted(status?.permissions.accessibility ?? null)}</span>
+          </div>
+          <div className="status-row">
+            <span>输入监控</span>
+            <span className="pill">
+              {granted(status?.permissions.inputMonitoring ?? null)}
+            </span>
+          </div>
+        </>
+      )}
 
       {status && status.guidance.length > 0 && (
         <ol className="guide-list">
@@ -1428,15 +1435,19 @@ function HotkeyCard() {
       )}
 
       <div className="button-row">
-        <button className="ghost" onClick={() => void openPane(PANE_ACCESSIBILITY)}>
-          打开辅助功能设置
-        </button>
-        <button
-          className="ghost"
-          onClick={() => void openPane(PANE_INPUT_MONITORING)}
-        >
-          打开输入监控设置
-        </button>
+        {isMac && (
+          <>
+            <button className="ghost" onClick={() => void openPane(PANE_ACCESSIBILITY)}>
+              打开辅助功能设置
+            </button>
+            <button
+              className="ghost"
+              onClick={() => void openPane(PANE_INPUT_MONITORING)}
+            >
+              打开输入监控设置
+            </button>
+          </>
+        )}
         <button className="ghost" onClick={() => void refresh()}>
           重新检测
         </button>
@@ -1447,8 +1458,9 @@ function HotkeyCard() {
         <span className="pill">{micLabel}</span>
       </div>
       <p className="hint">
-        macOS 没有公开接口说明具体是哪个进程在采集，这里用「设备正在被采集 +
-        会议应用是 CoreAudio 客户端」推断，仅供参考。
+        {isMac
+          ? "macOS 没有公开接口说明具体是哪个进程在采集，这里用「设备正在被采集 + 会议应用是 CoreAudio 客户端」推断，仅供参考。"
+          : "当前平台还没有麦克风占用检测，这里只能显示未知。"}
       </p>
       {error && <p className="error-text">{error}</p>}
     </section>
@@ -1467,10 +1479,12 @@ const PANE_MICROPHONE = "com.apple.preference.security?Privacy_Microphone";
 const PANE_SCREEN_RECORDING = "com.apple.preference.security?Privacy_ScreenCapture";
 
 // 采集权限：麦克风与屏幕录制，只查询不弹框；「请求授权」才会让系统弹一次。
-function PermissionCard() {
+function PermissionCard({ platform }: { platform: string }) {
   const [status, setStatus] = useState<MediaPermissionStatus | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // 屏幕录制授权只存在于 macOS，其它平台不展示这一项。
+  const isMac = platform === "macOS";
 
   const refresh = async () => {
     setError(null);
@@ -1539,22 +1553,27 @@ function PermissionCard() {
       <div className="card-head">
         <h2>隐私权限</h2>
         <span className="pill">
-          麦克风 {micLabel} · 屏幕录制 {screenLabel}
+          {isMac
+            ? `麦克风 ${micLabel} · 屏幕录制 ${screenLabel}`
+            : `麦克风 ${micLabel}`}
         </span>
       </div>
       <p className="muted">
-        麦克风用来听自己说话；电脑里的声音靠 ScreenCaptureKit 采集，需要「屏幕录制」授权。
-        平时只查询状态，点下面的按钮才会向系统请求。
+        {isMac
+          ? "麦克风用来听自己说话；电脑里的声音靠 ScreenCaptureKit 采集，需要「屏幕录制」授权。平时只查询状态，点下面的按钮才会向系统请求。"
+          : "麦克风用来听自己说话；当前平台还没有系统声音采集。平时只查询状态，点下面的按钮才会向系统请求。"}
       </p>
 
       <div className="status-row">
         <span>麦克风</span>
         <span className="pill">{micLabel}</span>
       </div>
-      <div className="status-row">
-        <span>屏幕录制</span>
-        <span className="pill">{screenLabel}</span>
-      </div>
+      {isMac && (
+        <div className="status-row">
+          <span>屏幕录制</span>
+          <span className="pill">{screenLabel}</span>
+        </div>
+      )}
 
       {status && status.guidance.length > 0 && (
         <ol className="guide-list">
@@ -1570,7 +1589,7 @@ function PermissionCard() {
             请求麦克风授权
           </button>
         )}
-        {status && !status.screenRecording && (
+        {isMac && status && !status.screenRecording && (
           <button className="primary" onClick={() => void requestScreen()}>
             请求屏幕录制授权
           </button>
@@ -1578,12 +1597,14 @@ function PermissionCard() {
         <button className="ghost" onClick={() => void openPane(PANE_MICROPHONE)}>
           打开麦克风设置
         </button>
-        <button
-          className="ghost"
-          onClick={() => void openPane(PANE_SCREEN_RECORDING)}
-        >
-          打开屏幕录制设置
-        </button>
+        {isMac && (
+          <button
+            className="ghost"
+            onClick={() => void openPane(PANE_SCREEN_RECORDING)}
+          >
+            打开屏幕录制设置
+          </button>
+        )}
         <button className="ghost" onClick={() => void refresh()}>
           重新检测
         </button>

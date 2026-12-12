@@ -1160,7 +1160,13 @@ export function App() {
 
   // 首次启动：先把权限和识别模型走完，未完成时不进主界面。
   if (settings && !settings.onboardingDone) {
-    return <SetupView settings={settings} onFinish={finishOnboarding} />;
+    return (
+      <SetupView
+        settings={settings}
+        platform={info?.platform}
+        onFinish={finishOnboarding}
+      />
+    );
   }
 
   return (

@@ -70,7 +70,8 @@ pub fn accessibility_trusted() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn accessibility_trusted() -> bool {
-    true
+    // 其它平台没有「辅助功能」这一层授权，如实报未授权，界面才不会显示「已授权」却收不到按键。
+    false
 }
 
 /// 试建一个 listen-only event tap，判断按键监听能不能用。
@@ -160,7 +161,8 @@ pub fn screen_recording_allowed() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn screen_recording_allowed() -> bool {
-    true
+    // 只有 macOS 的 ScreenCaptureKit 需要这层授权；其它平台还没有系统声音采集，如实报未授权。
+    false
 }
 
 /// 请求屏幕录制授权：系统会弹一次授权框，返回请求后的状态。
@@ -173,7 +175,8 @@ pub fn request_screen_recording() -> bool {
 
 #[cfg(not(target_os = "macos"))]
 pub fn request_screen_recording() -> bool {
-    true
+    // 该平台没有「屏幕录制」授权可申请，直接如实返回 false，避免界面显示已授权。
+    false
 }
 
 /// 汇总采集权限。
@@ -185,6 +188,7 @@ pub fn media_permissions() -> MediaPermissions {
 }
 
 /// 采集权限的引导文案。
+#[cfg(target_os = "macos")]
 pub fn media_guidance(permissions: &MediaPermissions) -> Vec<&'static str> {
     let mut steps = Vec::new();
     match permissions.microphone.as_str() {
@@ -199,6 +203,17 @@ pub fn media_guidance(permissions: &MediaPermissions) -> Vec<&'static str> {
         steps.push("在「系统设置 → 隐私与安全性 → 屏幕录制」里勾选会译，然后重启会译");
         steps.push("录屏授权前只能录麦克风，听不到电脑里的声音");
     }
+    steps
+}
+
+/// 采集权限的引导文案；非 macOS 没有屏幕录制这一层，只讲麦克风。
+#[cfg(not(target_os = "macos"))]
+pub fn media_guidance(permissions: &MediaPermissions) -> Vec<&'static str> {
+    let mut steps = Vec::new();
+    if !permissions.microphone_ready() {
+        steps.push("第一次开始记录时会申请麦克风权限；没声音就到「设置 → 隐私和安全性 → 麦克风」里允许会译");
+    }
+    steps.push("当前平台暂不支持采集电脑里的声音，只能录麦克风");
     steps
 }
 
@@ -217,12 +232,27 @@ pub fn open_privacy_pane(pane: &str) -> Result<(), String> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub fn open_privacy_pane(_pane: &str) -> Result<(), String> {
+    // Windows 只有麦克风隐私开关，忽略具体面板直接打开它。
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "start", "", "ms-settings:privacy-microphone"])
+        .status()
+        .map_err(|error| format!("无法打开系统设置：{error}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("无法打开系统设置，请手动前往「设置 → 隐私和安全性 → 麦克风」。".into())
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn open_privacy_pane(_pane: &str) -> Result<(), String> {
     Err("当前平台没有对应的隐私设置面板。".into())
 }
 
 /// 给用户的引导文案：缺哪个权限就说哪个。
+#[cfg(target_os = "macos")]
 pub fn guidance(permissions: &HotkeyPermissions) -> Vec<&'static str> {
     let mut steps = Vec::new();
     if !permissions.accessibility {
@@ -237,6 +267,12 @@ pub fn guidance(permissions: &HotkeyPermissions) -> Vec<&'static str> {
     steps
 }
 
+/// 非 macOS 没有辅助功能/输入监控这套授权，全局热键也还没实现，直接说明现状。
+#[cfg(not(target_os = "macos"))]
+pub fn guidance(_permissions: &HotkeyPermissions) -> Vec<&'static str> {
+    vec!["当前平台还没有全局按住说话；窗口在前台时按住右 Alt 也能触发同传"]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -249,6 +285,7 @@ mod tests {
         assert!(PANE_SCREEN_RECORDING.contains("Privacy_ScreenCapture"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn guidance_is_empty_when_everything_is_granted() {
         let granted = HotkeyPermissions {
@@ -259,6 +296,7 @@ mod tests {
         assert!(guidance(&granted).is_empty());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn guidance_skips_unknown_input_monitoring() {
         let missing = HotkeyPermissions {
@@ -277,6 +315,7 @@ mod tests {
         let _ = hotkey_permissions();
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn media_guidance_names_missing_pieces() {
         let granted = MediaPermissions {
