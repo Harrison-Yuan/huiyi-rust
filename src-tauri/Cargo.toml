@@ -3,6 +3,12 @@ name = "huiyi-rust"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+# 主二进制改名为产品名，程序坞与进程名不再显示 huiyi-rust。
+autobins = false
+
+[[bin]]
+name = "Meetra"
+path = "src/main.rs"
 
 [lib]
 name = "huiyi_rust_lib"

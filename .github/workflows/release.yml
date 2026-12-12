@@ -1,76 +1,237 @@
-name: release
+name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags:
+      - "v*"
+  # 需要重打某个 tag 时，在 Actions 页面手动触发
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "已存在的 tag，例如 v0.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   macos:
-    # macos-14/macos-latest 解析到 arm64 镜像，账户当前不支持（job 0 秒即取消）；用 Intel 的 macos-13。
-    runs-on: macos-13
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
+    name: macOS (Apple Silicon)
+    # 若账户仍不支持 macos-latest 的 arm64 镜像，可改回 macos-13，
+    # 同时把 target 换成 x86_64-apple-darwin、DMG 名后缀换成 x86_64。
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
 
-      - uses: actions/setup-node@v4
+      # 可选：配置这些 secrets 后自动签名 + 公证，用户双击即可打开。
+      # 用 SIGN_* 中转，只有真正配置了证书时才导出成 APPLE_*；
+      # 若直接把 secrets 写进 env，未配置时会是空字符串，Tauri 会误以为要签名而报错。
+      SIGN_CERT: ${{ secrets.APPLE_CERTIFICATE }}
+      SIGN_CERT_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      SIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      NOTARY_APPLE_ID: ${{ secrets.APPLE_ID }}
+      NOTARY_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      NOTARY_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          # 生成更新说明需要完整历史与 tag，才能算出上一个版本
+          fetch-depth: 0
+
+      - name: Resolve version from tag
+        id: version
+        run: echo "value=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      # 更新说明：取上一个 tag 到当前 tag 的提交，按类型分组；重打 tag 也会重新生成。
+      # 静态的下载与安装说明放在 .github/release-body.md，两个平台共用同一份。
+      - name: Generate release notes
+        run: |
+          set -euo pipefail
+          NOTES="$RUNNER_TEMP/release-notes.md"
+          SUBJECTS="$RUNNER_TEMP/release-subjects.txt"
+          PREV=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          : > "$SUBJECTS"
+          if [ -n "$PREV" ]; then
+            git log --no-merges --pretty=format:'%s' "${PREV}..${TAG}" \
+              | grep -v -E '^chore\(release\)' > "$SUBJECTS" || true
+          fi
+
+          section() {
+            local title="$1" include="$2" exclude="${3:-}" body
+            if [ -n "$exclude" ]; then
+              body=$(grep -E "$include" "$SUBJECTS" | grep -v -E "$exclude" || true)
+            else
+              body=$(grep -E "$include" "$SUBJECTS" || true)
+            fi
+            body=$(printf '%s\n' "$body" | sed -E '/^$/d; s/^[a-z]+(\([^)]*\))?!?: //; s/^/- /' || true)
+            if [ -n "$body" ]; then
+              printf '### %s\n\n%s\n\n' "$title" "$body"
+            fi
+          }
+
+          {
+            echo "## 更新内容"
+            echo
+            if [ -z "$PREV" ]; then
+              echo "首个版本。"
+              echo
+            elif [ ! -s "$SUBJECTS" ]; then
+              echo "没有新的提交记录（重打 tag）。"
+              echo
+            else
+              echo "从 \`$PREV\` 到 \`$TAG\`："
+              echo
+              section "新功能" '^(feat)(\([^)]*\))?!?:'
+              section "修复" '^(fix)(\([^)]*\))?!?:'
+              section "优化" '^(perf|refactor)(\([^)]*\))?!?:'
+              section "其他" '^[a-z]+(\([^)]*\))?!?:' '^(feat|fix|perf|refactor)(\([^)]*\))?!?:'
+              echo
+            fi
+            cat .github/release-body.md
+          } > "$NOTES"
+          cat "$NOTES"
+
+      # 版本号取 tag；前端由下面的步骤单独构建，避免依赖 beforeBuildCommand 的相对路径。
+      - name: Prepare CI config
+        run: |
+          printf '{"version":"%s","build":{"beforeBuildCommand":""}}' \
+            "${{ steps.version.outputs.value }}" > "$RUNNER_TEMP/tauri.ci.conf.json"
+          cat "$RUNNER_TEMP/tauri.ci.conf.json"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: swatinem/rust-cache@v2
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
-          workspaces: src-tauri
+          targets: aarch64-apple-darwin
 
-      - name: 安装前端依赖
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: .
+          key: macos-arm64
+
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+
+      # 有证书才把 APPLE_* 交给 Tauri（它自己会导入钥匙串并签名 + 公证）；
+      # 没有证书时显式关闭签名探测，产物是 ad-hoc 签名版本。
+      - name: Configure signing
+        run: |
+          if [ -n "$SIGN_CERT" ]; then
+            {
+              echo "APPLE_CERTIFICATE<<__CERT__"
+              echo "$SIGN_CERT"
+              echo "__CERT__"
+              echo "APPLE_CERTIFICATE_PASSWORD=$SIGN_CERT_PASSWORD"
+              echo "APPLE_SIGNING_IDENTITY=$SIGN_IDENTITY"
+              echo "APPLE_ID=$NOTARY_APPLE_ID"
+              echo "APPLE_PASSWORD=$NOTARY_PASSWORD"
+              echo "APPLE_TEAM_ID=$NOTARY_TEAM_ID"
+              echo "SIGNING_ENABLED=true"
+            } >> "$GITHUB_ENV"
+          else
+            echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+            echo "SIGNING_ENABLED=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install dependencies
         run: npm --prefix ui ci
 
-      - name: 构建 .app 与 DMG
-        env:
-          # 没有配置签名证书时退化为 ad-hoc 签名，本机可用但不能分发。
-          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Build frontend
+        run: npm --prefix ui run build
+
+      # 只构建 .app：Tauri 自带的 DMG 打包依赖 AppleScript 操作 Finder，
+      # 在无图形会话的 CI runner 上容易失败；DMG 改用 hdiutil 生成，完全不依赖 GUI。
+      # 失败时把日志尾部写进 Job Summary，并把第一条错误作为注解暴露出来。
+      - name: Build app
+        working-directory: src-tauri
         run: |
-          cargo install tauri-cli --version "^2" --locked
-          cargo tauri build
+          set +e
+          tauri build \
+            --target aarch64-apple-darwin \
+            --bundles app \
+            --config "$RUNNER_TEMP/tauri.ci.conf.json" 2>&1 | tee build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            {
+              echo "## ❌ Build failed (exit $status)"
+              echo '```'
+              tail -n 120 build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -i -m1 -E "error(\[|:)|failed|panic" build.log \
+              | while IFS= read -r line; do echo "::error title=build.log::${line}"; done
+            exit "$status"
+          fi
 
-      - name: 计算校验和
-        working-directory: src-tauri/target/release/bundle
+      - name: Create DMG
         run: |
-          shasum -a 256 dmg/*.dmg > "$GITHUB_WORKSPACE/checksums.txt"
-          cat "$GITHUB_WORKSPACE/checksums.txt"
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.value }}"
+          APP="target/aarch64-apple-darwin/release/bundle/macos/Meetra.app"
+          OUT="target/aarch64-apple-darwin/release/bundle/dmg"
+          STAGE="$(mktemp -d)"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: meetra-macos
-          path: |
-            src-tauri/target/release/bundle/dmg/*.dmg
-            checksums.txt
-          if-no-files-found: error
+          test -d "$APP" || { echo "::error title=missing app::找不到 $APP"; exit 1; }
+          cp -R "$APP" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          mkdir -p "$OUT"
 
-      - name: 发布草稿
-        if: startsWith(github.ref, 'refs/tags/v')
+          hdiutil create \
+            -volname "Meetra" \
+            -srcfolder "$STAGE" \
+            -fs HFS+ \
+            -format UDZO \
+            -ov \
+            "$OUT/Meetra_${VERSION}_aarch64.dmg"
+
+          rm -rf "$STAGE"
+          ls -lh "$OUT"
+
+      # 仅当配置了 Apple secrets 时才公证；ad-hoc 构建会跳过
+      - name: Notarize DMG
+        if: env.SIGNING_ENABLED == 'true'
+        run: |
+          set -euo pipefail
+          DMG="$(ls target/aarch64-apple-darwin/release/bundle/dmg/*.dmg | head -1)"
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          xcrun stapler validate "$DMG"
+
+      # 分平台文件名：两个 job 往同一个 Release 传同名校验和会互相覆盖
+      - name: Generate SHA-256 checksums
+        run: |
+          cd target/aarch64-apple-darwin/release/bundle/dmg
+          shasum -a 256 ./*.dmg > SHA256SUMS-macos.txt
+          cat SHA256SUMS-macos.txt
+
+      - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          draft: true
+          tag_name: ${{ env.TAG }}
+          name: Meetra ${{ env.TAG }}
+          draft: false
+          prerelease: false
+          # 正文 = 自动生成的更新内容 + 共用的下载/安装说明
+          body_path: ${{ runner.temp }}/release-notes.md
           files: |
-            src-tauri/target/release/bundle/dmg/*.dmg
-            checksums.txt
-          body: |
-            ## 更新
-
-            - 在这里写这一版的更新要点
-
-            ## 下载
-
-            - [macOS DMG](https://github.com/${{ github.repository }}/releases)
-
-            ---
-
-            安装包为 ad-hoc 签名时，首次打开需要在「系统设置 → 隐私与安全性」里放行。
+            target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
+            target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS-macos.txt
