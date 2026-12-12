@@ -504,6 +504,9 @@ function SessionDetail({
         <button className="ghost small" onClick={() => onExport("md")}>
           导出 Markdown
         </button>
+        <button className="ghost small" onClick={() => onExport("html")}>
+          分享页
+        </button>
         <button className="ghost small" onClick={() => onExport("txt")}>
           纯文本
         </button>

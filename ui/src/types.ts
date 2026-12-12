@@ -12,6 +12,8 @@ export interface AppInfo {
   modelsDir: string;
   sessionsDir: string;
   systemAudio: string;
+  /** 系统首选语言，「跟随系统」显示成具体语言用。 */
+  systemLanguage: string;
 }
 
 /** 数据目录：current 是本次运行用的，configured 是重启后用的。 */

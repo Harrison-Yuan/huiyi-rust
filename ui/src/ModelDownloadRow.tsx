@@ -45,6 +45,22 @@ export function ModelDownloadRow({
     void refresh();
   }, [model]);
 
+  // 下载识别模型会顺带补齐断句与声纹；别的卡片下载完，这里的行也要跟着变绿。
+  useEffect(() => {
+    let disposed = false;
+    let stop: (() => void) | null = null;
+    listen("model-ready", () => void refresh())
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, [model]);
+
   useEffect(() => {
     let disposed = false;
     const stops: Array<() => void> = [];

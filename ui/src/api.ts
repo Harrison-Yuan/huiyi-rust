@@ -65,6 +65,10 @@ export const api = {
     invoke<MeetingState>("pause_meeting", { paused }),
   setMeetingMic: (enabled: boolean) =>
     invoke<boolean>("set_meeting_mic", { enabled }),
+  setMeetingTranslation: (enabled: boolean) =>
+    invoke<boolean>("set_meeting_translation", { enabled }),
+  setMeetingTarget: (dstLang: string) =>
+    invoke<string>("set_meeting_target", { dstLang }),
   meetingStatus: () => invoke<MeetingStatus>("meeting_status"),
   stopMeeting: () => invoke<string | null>("stop_meeting"),
   playSessionLine: (id: string, t: number) =>

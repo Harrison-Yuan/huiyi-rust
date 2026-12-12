@@ -780,6 +780,75 @@ UI 参考（只参考交互与信息结构）：
 
 ---
 
+## 体验：翻译回到实时面板（2026-12-12）
+
+- [x] 实时面板常驻翻译条：待机与会中都能开关字幕翻译、改两个方向的目标语言，不用再进设置
+- [x] 两个方向拆开：「对方说的 → 我的语言」走字幕翻译；「我说的 → 对方语言」走按住右 Option 的同传，不再共用一个 target
+- [x] 同传默认译入语言：中文系统说英语，其它系统说简体中文（`AppSettings::speak_language`）；`speakTarget` 从死字段变成真正生效的设置
+- [x] 「跟随系统」不再是假的：`huiyi_platform::locale::system_language()` 读 macOS `NSLocale`（zh-Hans → zh-CN、zh-Hant → zh-TW），启动会议、纪要语言、会后重译、同传都按它解析
+- [x] 会中可改语言：`set_meeting_target` 让新句子立即用新语言，已写下的译文不动；`set_meeting_translation` 随时开关，关掉后不再发翻译请求
+- [x] 默认配置调整：字幕翻译默认开启（双语是「会译」的核心卖点，免费机翻无需配置），首次引导里的隐私说明改为「只把文字发给翻译服务，可随时关掉」
+- [x] 设置页翻译卡只留「翻译源」；开关与语言统一收到实时面板，避免两处口径
+- [x] 同传未装 BlackHole 时，面板里的同传开关禁用并说明原因
+- [x] 一并完成 P0「一键交付」的分享页部分：`ExportFormat::Html` 生成单文件 HTML（纪要、待办、逐字稿、双语），带转义与打印样式
+- 验证：`cargo test --workspace`、`cargo check --workspace`、`npm --prefix ui run build` 通过
+- 未验证：真机切换系统语言后的解析结果、会中改语言/开关翻译的字幕表现、分享页在浏览器与邮件客户端里的观感
+
+---
+
+## 体验：本机模型可见（2026-12-12）
+
+- [x] 不新增顶级分类，「设置 → 常规」新增「本机模型」卡：识别权重、断句（Silero VAD）、声纹（CAM++）、会后分段（pyannote）各自显示就绪状态、大小与下载入口
+- [x] `model_status` 除三个识别模型外，一并返回 `vad` / `speaker` / `diarization`；`download_model` 支持单独补齐这三类，共用同一个取消标记
+- [x] 断句与声纹仍随任一识别模型下载，卡片上只做状态与修复入口；分段模型保持会后按需下载
+- [x] `ModelDownloadRow` 监听 `model-ready`：下载识别模型后，断句与声纹两行自动变绿
+- [x] 「一键补齐」：按识别 → 断句 → 声纹 → 分段顺序下载缺失项，按钮上标出还需多少 MB；全部就绪时显示绿色状态
+- [x] 打开「保留录音」+「按声音区分发言人」后，App 空闲时自动预取 6MB 分段模型，不再等会后临时下载
+- [x] 分段模型下载失败会发 `model-error`，界面明确提示「本次未重新分人」，不再静默跳过
+- [x] 修掉模型缺失提示里已不存在的「设置 → 界面与收听」，改为「设置 → 常规 → 本机模型」
+- [x] 结论：不内置 36MB 小模型。识别模型本身 240–375MB 才能开会，内置小模型无法实现开箱即用；安装包从 87MB 涨到约 123MB，收益只有 6MB 的分段模型
+- 验证：`cargo test --workspace`（195 项，含新增辅助模型清单测试）、`cargo check --workspace`、`npm --prefix ui run build` 通过
+- 未验证：真机上下载/取消断句、声纹、分段三个入口，一键补齐的进度串联，以及卡片在窄窗口里的高度
+
+---
+
+## 体验：窗口可拖动（2026-12-12）
+
+- [x] 主窗口用 `titleBarStyle: Overlay` 时网页盖住了原生标题栏，导致顶部无法拖动；新增 28px 透明拖动带（`data-tauri-drag-region`），主界面与首次引导都有
+- [x] 补 `core:window:allow-start-dragging` 能力：Tauri 2 的 `window:default` 不含拖动权限，只有 `data-tauri-drag-region` 属性也不会生效
+- 验证：`cargo check --workspace`、`npm --prefix ui run build` 通过
+- 未验证：真机上从顶部拖动、双击放大与红绿灯点击
+
+---
+
+## 设置：云同步降级（2026-12-12）
+
+- [x] 结论：云同步（4000 行核心：WebDAV / S3、AES-256-GCM、清单对账、元数据同步）对普通用户没有价值，但已是完成且有测试的能力，不删除
+- [x] 设置顶部从五类回到四类：常规 / 纪要 / 设备与权限 / 关于
+- [x] 云同步与跨设备配对收进「常规 → 数据与存储 → 高级：云备份与跨设备迁移」，默认收起，并注明「默认关闭，需要自备 WebDAV / S3 或另一台 Mac」
+- [x] 功能、数据格式、命令与密钥存储均未改动；关闭时不产生任何后台请求
+- 验证：`npm --prefix ui run build`、`cargo check --workspace` 通过
+- 未验证：折叠区展开后的卡片高度与窄窗口表现、从常规页直接完成一次云同步配置
+
+---
+
+## 体验：待办筛选、产品图标与发布流水线（2026-12-12）
+
+参照本地 Voxril 的图标与发布配置，把「能发出去」这一步补齐。
+
+- [x] 待办中心的「未完成 / 全部」并进页头，与「刷新 / 导出日历」同排（复用 `.segmented`），列表与标题左对齐
+- [x] 侧栏产品图标改为 26px，去掉重复的 CSS 渐变底与圆角，只保留 `drop-shadow`，与 Voxril 的 `VoxMark` 一致
+- [x] 应用图标按 Voxril 的构图重做：1024 的 `icon.png`（内容缩到 84%、背景透明，不再带白底白边）、1024 的 `icon.icns`、256 的 `icon.ico`；`bundle.icon` 只列这三种
+- [x] 主二进制改名 `Meetra`（`autobins = false` + `[[bin]]`），程序坞与进程名不再显示 `huiyi-rust`；包名与 `-p huiyi-rust` 开发命令不变
+- [x] `macOS.signingIdentity` 改为 `null`：本地仍是 ad-hoc，CI 配了证书才签名，避免写死 `-` 让 secrets 失效
+- [x] 重写 `.github/workflows/release.yml`：推 `v*` tag / 手动指定 tag 触发，版本号取 tag，按提交前缀生成更新说明，`hdiutil` 生成 DMG（绕开 Finder AppleScript），可选签名与公证，分平台 `SHA256SUMS-macos.txt`，正式发布而非草稿
+- [x] 新增 `.github/workflows/release-windows.yml`：同一 tag 构建 NSIS 安装包，`SHA256SUMS-windows.txt`，与 macOS 合并到同一个 Release
+- [x] 新增 `.github/release-body.md`：下载、安装、更新说明，应用内「更新要点」解析会跳过 `---` 之后的静态内容
+- 说明：应用内更新仍是「检查 GitHub Releases + 打开下载页」，没有接 Tauri updater 插件，因此流水线不产出 `latest-*.json`；接入插件时再补签名私钥与清单
+- 未验证：`macos-latest` arm64 runner 与 `aarch64` 交叉编译、Windows 构建与 NSIS 安装、Developer ID 签名与公证
+
+---
+
 ## 下一阶段：从转写工具到会议产品（2026-12-12）
 
 原则：先把「会后交付、信任、会前自动化」补齐，再扩平台与团队能力。

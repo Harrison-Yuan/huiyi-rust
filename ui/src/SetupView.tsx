@@ -115,12 +115,14 @@ export function SetupView({ settings, platform, onFinish }: Props) {
 
   return (
     <div className="setup">
+      <div className="window-drag" data-tauri-drag-region />
       <header className="setup-head">
         <img className="setup-mark" src="/meetra.svg" alt="Meetra" />
         <div>
           <h1>欢迎使用会译</h1>
           <p className="muted">
-            授权、下载识别模型，就能开始记录。识别在本机完成，音频不会离开这台电脑。
+            授权、下载识别模型，就能开始记录。识别在本机完成，音频不会离开这台电脑；
+            字幕翻译默认开启，只把文字发给翻译服务，可在实时面板随时关掉。
           </p>
         </div>
       </header>

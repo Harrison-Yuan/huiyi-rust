@@ -72,6 +72,24 @@ export function TodoView({ onError, onMessage, onOpenSession }: Props) {
           </p>
         </div>
         <div className="head-actions">
+          <div className="segmented" role="tablist" aria-label="筛选待办">
+            <button
+              className={onlyOpen ? "active" : ""}
+              role="tab"
+              aria-selected={onlyOpen}
+              onClick={() => setOnlyOpen(true)}
+            >
+              未完成
+            </button>
+            <button
+              className={!onlyOpen ? "active" : ""}
+              role="tab"
+              aria-selected={!onlyOpen}
+              onClick={() => setOnlyOpen(false)}
+            >
+              全部
+            </button>
+          </div>
           <button className="ghost" onClick={() => void load()} disabled={loading}>
             刷新
           </button>
@@ -80,15 +98,6 @@ export function TodoView({ onError, onMessage, onOpenSession }: Props) {
           </button>
         </div>
       </header>
-
-      <div className="filter-row">
-        <button className={`chip ${onlyOpen ? "on" : ""}`} onClick={() => setOnlyOpen(true)}>
-          未完成
-        </button>
-        <button className={`chip ${!onlyOpen ? "on" : ""}`} onClick={() => setOnlyOpen(false)}>
-          全部
-        </button>
-      </div>
 
       {exported && (
         <div className="export-note">

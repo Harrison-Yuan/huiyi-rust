@@ -192,6 +192,8 @@ export function App() {
   const [previousInput, setPreviousInput] = useState<string | null>(null);
   const [pttOn, setPttOn] = useState(false);
   const pttActive = useRef(false);
+  /** 分段模型的自动预取本次运行只尝试一次，失败留给用户在「本机模型」里手动补。 */
+  const diarizationPrefetch = useRef(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
@@ -532,6 +534,22 @@ export function App() {
     };
   }, []);
 
+  // 保留录音 + 声纹分人才会用到分段模型；条件满足就提前下载，避免会后才发现缺模型。
+  useEffect(() => {
+    if (!settings || diarizationPrefetch.current) return;
+    if (!settings.keepAudio || !settings.speakerVoices) return;
+    if (meeting.state !== "idle" || modelDownload) return;
+    const asr = modelStates.find((model) => model.id === settings.asrModel);
+    const diarization = modelStates.find((model) => model.id === "diarization");
+    if (!asr?.ready || !diarization || diarization.ready) return;
+    diarizationPrefetch.current = true;
+    api.downloadModel("diarization").catch(() => {
+      // 不自动重试：网络不好时避免反复请求，用户可在「本机模型」里手动补。
+      setModelDownload(null);
+      api.modelStatus().then(setModelStates).catch(() => {});
+    });
+  }, [settings, modelStates, meeting.state, modelDownload]);
+
   // 识别模型是否就绪：没下载时在顶部提醒，并随下载完成自动刷新。
   useEffect(() => {
     const refresh = () => {
@@ -557,6 +575,17 @@ export function App() {
         // 下载结束（成功）后清掉进度，实时面板据此把「下载中」换回可开始。
         setModelDownload((previous) =>
           previous && previous.model === event.payload.model ? null : previous,
+        );
+        refresh();
+      }),
+    );
+    add(
+      listen<string>("model-error", (event) => {
+        setModelDownload(null);
+        setMessage(
+          event.payload === "diarization"
+            ? "会后分人模型没下载成功，本次未重新分人；可在「设置 → 常规 → 本机模型」重试。"
+            : "模型下载失败，可在「设置 → 常规 → 本机模型」重试。",
         );
         refresh();
       }),
@@ -1027,6 +1056,33 @@ export function App() {
     patchSettings({ meetingMode: mode });
   };
 
+  /** 字幕翻译开关：会中立即生效，下一场会议沿用。 */
+  const changeTranslation = (enabled: boolean) => {
+    patchSettings({ translationOn: enabled });
+    if (meeting.state === "listening" || meeting.state === "paused") {
+      api
+        .setMeetingTranslation(enabled)
+        .catch((reason) => setMeetingError(readError(reason)));
+    }
+  };
+
+  /** 字幕译入语言：会中只影响之后的新句子。 */
+  const changeTargetLanguage = (target: string) => {
+    patchSettings({ target });
+    if (meeting.state === "listening" || meeting.state === "paused") {
+      const dstLang =
+        target === "auto" ? (info?.systemLanguage ?? "zh-CN") : target;
+      api
+        .setMeetingTarget(dstLang)
+        .catch((reason) => setMeetingError(readError(reason)));
+    }
+  };
+
+  /** 同传译成什么语言；按住说话时才用到，改完下一句就生效。 */
+  const changeSpeakTarget = (speakTarget: string) => {
+    patchSettings({ speakTarget });
+  };
+
   const startMeeting = async () => {
     setMeetingBusy(true);
     setMeetingError(null);
@@ -1101,12 +1157,16 @@ export function App() {
       .catch((reason) => setError(readError(reason)));
   };
 
-  const exportResult = async () => {
+  const exportResult = async (format = "md") => {
     if (!result) return;
     try {
-      const exported = await api.exportSession(result.session.id, "md");
+      const exported = await api.exportSession(result.session.id, format);
       setExportPath(exported.path);
-      setMessage("已导出到下载文件夹");
+      setMessage(
+        format === "html"
+          ? "分享页已导出到下载文件夹"
+          : "已导出到下载文件夹",
+      );
     } catch (reason) {
       setError(readError(reason));
     }
@@ -1412,6 +1472,8 @@ export function App() {
 
   return (
     <div className="app-shell">
+      {/* 标题栏设成 Overlay 后网页盖住了原生标题栏，留一条透明区域专门拖窗口。 */}
+      <div className="window-drag" data-tauri-drag-region />
       <aside className="sidebar">
         <div className="brand">
           <img className="brand-mark" src="/meetra.svg" alt="Meetra" />
@@ -1554,6 +1616,16 @@ export function App() {
             modelMissing={modelMissing}
             modelDownload={modelDownload}
             onModelDownloadSettled={settleModelDownload}
+            translationOn={settings?.translationOn ?? false}
+            target={settings?.target ?? "auto"}
+            speakTarget={settings?.speakTarget ?? "auto"}
+            speakEnabled={settings?.speakEnabled ?? false}
+            systemLanguage={info?.systemLanguage ?? "zh-CN"}
+            virtualMicReady={!!micInfo?.installed}
+            onTranslationChange={changeTranslation}
+            onTargetChange={changeTargetLanguage}
+            onSpeakTargetChange={changeSpeakTarget}
+            onToggleSpeak={(enabled) => void toggleSpeak(enabled)}
             busy={meetingBusy}
             error={meetingError}
             onStart={() => void startMeeting()}
@@ -1717,8 +1789,11 @@ export function App() {
                 <button className="ghost" onClick={openResultTodos}>
                   去待办
                 </button>
-                <button className="ghost" onClick={() => void exportResult()}>
+                <button className="ghost" onClick={() => void exportResult("md")}>
                   导出 Markdown
+                </button>
+                <button className="ghost" onClick={() => void exportResult("html")}>
+                  生成分享页
                 </button>
                 <button className="primary" onClick={copyResult}>
                   复制纪要

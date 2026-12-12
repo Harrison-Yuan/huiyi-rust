@@ -1,5 +1,11 @@
 import { useState } from "react";
 import { voiceNumbersFromLines } from "./format";
+import {
+  counterpartLanguage,
+  languageLabel,
+  LANGUAGES,
+  sameSpokenLanguage,
+} from "./languages";
 import { ModelDownloadRow } from "./ModelDownloadRow";
 import type {
   MeetingMode,
@@ -36,6 +42,20 @@ interface Props {
   /** 后台下载进度（可能是在首次引导里发起的）。 */
   modelDownload: { model: string; downloaded: number; total: number } | null;
   onModelDownloadSettled: () => void;
+  /** 字幕翻译：把我听到的译成我的语言。 */
+  translationOn: boolean;
+  target: string;
+  /** 同声传译：把我说的话译成对方语言。 */
+  speakTarget: string;
+  speakEnabled: boolean;
+  /** 系统首选语言，把「跟随系统」显示成具体语言。 */
+  systemLanguage: string;
+  /** 没装虚拟声卡时，同传译文进不了会议软件，只能在面板里提示。 */
+  virtualMicReady: boolean;
+  onTranslationChange: (enabled: boolean) => void;
+  onTargetChange: (code: string) => void;
+  onSpeakTargetChange: (code: string) => void;
+  onToggleSpeak: (enabled: boolean) => void;
   busy: boolean;
   error: string | null;
   onStart: () => void;
@@ -61,6 +81,16 @@ export function LiveView({
   modelMissing,
   modelDownload,
   onModelDownloadSettled,
+  translationOn,
+  target,
+  speakTarget,
+  speakEnabled,
+  systemLanguage,
+  virtualMicReady,
+  onTranslationChange,
+  onTargetChange,
+  onSpeakTargetChange,
+  onToggleSpeak,
   busy,
   error,
   onStart,
@@ -200,6 +230,20 @@ export function LiveView({
           </button>
         </div>
       ) : null}
+
+      <TranslationBar
+        active={active}
+        translationOn={translationOn}
+        target={target}
+        speakTarget={speakTarget}
+        speakEnabled={speakEnabled}
+        systemLanguage={systemLanguage}
+        virtualMicReady={virtualMicReady}
+        onTranslationChange={onTranslationChange}
+        onTargetChange={onTargetChange}
+        onSpeakTargetChange={onSpeakTargetChange}
+        onToggleSpeak={onToggleSpeak}
+      />
 
       {snapshots.length > 0 && (
         <div className="live-snips">
@@ -368,6 +412,118 @@ export function LiveView({
       )}
         </>
       )}
+    </section>
+  );
+}
+
+/// 翻译控制条：两个方向各一行，待机和会中都摆在实时面板里。
+function TranslationBar({
+  active,
+  translationOn,
+  target,
+  speakTarget,
+  speakEnabled,
+  systemLanguage,
+  virtualMicReady,
+  onTranslationChange,
+  onTargetChange,
+  onSpeakTargetChange,
+  onToggleSpeak,
+}: {
+  active: boolean;
+  translationOn: boolean;
+  target: string;
+  speakTarget: string;
+  speakEnabled: boolean;
+  systemLanguage: string;
+  virtualMicReady: boolean;
+  onTranslationChange: (enabled: boolean) => void;
+  onTargetChange: (code: string) => void;
+  onSpeakTargetChange: (code: string) => void;
+  onToggleSpeak: (enabled: boolean) => void;
+}) {
+  const theirLanguage =
+    speakTarget === "auto" ? counterpartLanguage(systemLanguage) : speakTarget;
+  const notes: string[] = [];
+  if (!virtualMicReady) {
+    notes.push(
+      "同传需要虚拟声卡（BlackHole）：装好后会议软件才听得到译文，安装入口在「设置 → 设备与权限」。",
+    );
+  }
+  if (sameSpokenLanguage(theirLanguage, systemLanguage)) {
+    notes.push("同传目标语言和你的语言相同，对方听到的还是原文；换一门对方语言。");
+  }
+  if (active) {
+    notes.push("会中改语言只影响之后的新句子。");
+  }
+  return (
+    <section className="translate-bar" aria-label="翻译">
+      <div className="translate-row">
+        <span className="translate-what">
+          <b>对方说的</b>
+          <small>译成我的语言</small>
+        </span>
+        <select
+          className="translate-pick"
+          aria-label="字幕译成"
+          value={target}
+          onChange={(event) => onTargetChange(event.target.value)}
+        >
+          <option value="auto">跟随系统 · {languageLabel(systemLanguage)}</option>
+          {LANGUAGES.map((language) => (
+            <option key={language.code} value={language.code}>
+              {language.label}
+            </option>
+          ))}
+        </select>
+        <label className="translate-switch">
+          <input
+            className="switch"
+            type="checkbox"
+            checked={translationOn}
+            onChange={(event) => onTranslationChange(event.target.checked)}
+          />
+          <span>{translationOn ? "字幕翻译" : "只记原文"}</span>
+        </label>
+      </div>
+
+      <div className="translate-row">
+        <span className="translate-what">
+          <b>我说的</b>
+          <small>按住右 ⌥ 说</small>
+        </span>
+        <select
+          className="translate-pick"
+          aria-label="同传译成"
+          value={speakTarget}
+          onChange={(event) => onSpeakTargetChange(event.target.value)}
+        >
+          <option value="auto">
+            自动 · {languageLabel(counterpartLanguage(systemLanguage))}
+          </option>
+          {LANGUAGES.map((language) => (
+            <option key={language.code} value={language.code}>
+              {language.label}
+            </option>
+          ))}
+        </select>
+        <label className={`translate-switch ${virtualMicReady ? "" : "off"}`}>
+          <input
+            className="switch"
+            type="checkbox"
+            checked={speakEnabled}
+            disabled={!virtualMicReady}
+            onChange={(event) => onToggleSpeak(event.target.checked)}
+          />
+          <span>{speakEnabled ? "同传开" : "同传关"}</span>
+        </label>
+      </div>
+
+      {notes.map((note) => (
+        <p className="translate-note" key={note}>
+          {note}
+        </p>
+      ))}
     </section>
   );
 }

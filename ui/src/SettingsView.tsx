@@ -13,6 +13,7 @@ import type {
   HotkeyStatus,
   MediaPermissionStatus,
   MicUsage,
+  ModelFileStatus,
   NoteTemplate,
   PairingCode,
   ProviderPreset,
@@ -77,13 +78,12 @@ interface Props {
   onToggleSpeak: (enabled: boolean) => void;
 }
 
-type SettingsTab = "general" | "notes" | "devices" | "sync" | "about";
+type SettingsTab = "general" | "notes" | "devices" | "about";
 
 const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
   { id: "general", label: "常规" },
   { id: "notes", label: "纪要" },
   { id: "devices", label: "设备与权限" },
-  { id: "sync", label: "同步" },
   { id: "about", label: "关于" },
 ];
 
@@ -142,30 +142,9 @@ export function SettingsView(props: Props) {
         <>
         <section className="card">
           <h2>翻译</h2>
-
-          <Field label="翻译成">
-            <select
-              value={settings.target}
-              onChange={(event) =>
-                props.onChange({ target: event.target.value })
-              }
-            >
-              <option value="auto">跟随系统</option>
-              <option value="zh-CN">简体中文</option>
-              <option value="zh-TW">繁體中文</option>
-              <option value="en">English</option>
-              <option value="ja">日本語</option>
-              <option value="ko">한국어</option>
-              <option value="yue">粤语</option>
-            </select>
-          </Field>
-
-          <Toggle
-            label="翻译字幕"
-            hint="关闭时只记录原文，不向翻译服务发送内容。"
-            checked={settings.translationOn}
-            onChange={(value) => props.onChange({ translationOn: value })}
-          />
+          <p className="muted">
+            字幕翻译与同声传译的开关、语言都在实时面板里随时可改；这里只决定用哪个翻译服务。
+          </p>
 
           <Field label="翻译源">
             <select
@@ -183,6 +162,10 @@ export function SettingsView(props: Props) {
               <option value="bing">必应翻译</option>
             </select>
           </Field>
+
+          <p className="hint">
+            免费机翻不用配置；配置了 AI 服务时，整句翻译会优先用 AI。
+          </p>
         </section>
 
         <section className="card">
@@ -257,31 +240,9 @@ export function SettingsView(props: Props) {
               0 表示一直保留；超过天数的录音在启动时自动删除。
             </p>
           </Field>
-
-          <Field label="识别模型">
-            <select
-              value={settings.asrModel}
-              onChange={(event) =>
-                props.onChange({ asrModel: event.target.value })
-              }
-            >
-              <option value="sensevoice">
-                SenseVoice（中/英/日/韩/粤，默认）
-              </option>
-              <option value="whisper-base">Whisper Base（多语轻量）</option>
-              <option value="whisper-small">Whisper Small（多语高精度）</option>
-            </select>
-          </Field>
-
-          <Toggle
-            label="优先使用国内镜像下载模型"
-            hint="Hugging Face 下载失败时自动改用 hf-mirror。"
-            checked={settings.chinaMirror}
-            onChange={(value) => props.onChange({ chinaMirror: value })}
-          />
-
-          <ModelDownloadRow model={settings.asrModel} />
         </section>
+
+        <LocalModelsCard settings={settings} onChange={props.onChange} />
         </>
         )}
 
@@ -610,18 +571,6 @@ export function SettingsView(props: Props) {
             </p>
           )}
         </section>
-        )}
-
-        {tab === "sync" && (
-          <section className="card">
-            <SyncCard />
-          </section>
-        )}
-
-        {tab === "sync" && (
-          <section className="card">
-            <PairingCard />
-          </section>
         )}
 
         {tab === "about" && (
@@ -2277,6 +2226,151 @@ function InputCheckCard({
   );
 }
 
+/// 本机识别相关的全部模型：识别权重、断句、声纹、会后分段。
+function LocalModelsCard({
+  settings,
+  onChange,
+}: {
+  settings: AppSettings;
+  onChange: (patch: Partial<AppSettings>) => void;
+}) {
+  const [statuses, setStatuses] = useState<ModelFileStatus[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+
+  const refresh = () => {
+    api.modelStatus().then(setStatuses).catch(() => {});
+  };
+
+  useEffect(() => {
+    void refresh();
+    let disposed = false;
+    let stop: (() => void) | null = null;
+    listen("model-ready", () => void refresh())
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, []);
+
+  // 识别、断句、声纹、分段按顺序补齐；识别模型下载时本来就会带上断句与声纹。
+  const ids = [settings.asrModel, "vad", "speaker", "diarization"];
+  const statusOf = (id: string) => statuses.find((item) => item.id === id);
+  const missing = ids.filter((id) => {
+    const status = statusOf(id);
+    return status && !status.ready;
+  });
+  const missingBytes = missing.reduce(
+    (sum, id) => {
+      const status = statusOf(id);
+      return sum + Math.max(0, (status?.totalBytes ?? 0) - (status?.verifiedBytes ?? 0));
+    },
+    0,
+  );
+  const allReady =
+    statuses.length > 0 && ids.every((id) => statusOf(id)?.ready === true);
+
+  const downloadAll = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      for (const id of missing) {
+        setNote(`正在补齐 ${statusOf(id)?.name ?? id}…`);
+        await api.downloadModel(id);
+      }
+      setNote("本机模型已全部就绪");
+      refresh();
+    } catch (reason) {
+      setNote(reason instanceof Error ? reason.message : String(reason));
+      refresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>本机模型</h2>
+        {allReady ? (
+          <span className="pill green">全部就绪</span>
+        ) : (
+          <button
+            className="ghost small"
+            disabled={busy || missing.length === 0}
+            onClick={() => void downloadAll()}
+          >
+            {busy
+              ? "正在补齐…"
+              : `一键补齐${missingBytes > 0 ? ` · 约 ${Math.round(missingBytes / 1_000_000)} MB` : ""}`}
+          </button>
+        )}
+      </div>
+      <p className="muted">
+        识别在本机完成。断句与声纹模型随任一识别模型一起下载；会后整场分人的分段模型在第一次用到时自动下载。
+      </p>
+
+      <Field label="识别模型">
+        <select
+          value={settings.asrModel}
+          onChange={(event) => onChange({ asrModel: event.target.value })}
+        >
+          <option value="sensevoice">
+            SenseVoice（中/英/日/韩/粤，默认）
+          </option>
+          <option value="whisper-base">Whisper Base（多语轻量）</option>
+          <option value="whisper-small">Whisper Small（多语高精度）</option>
+        </select>
+      </Field>
+
+      <ModelDownloadRow model={settings.asrModel} />
+
+      <Toggle
+        label="优先使用国内镜像下载模型"
+        hint="Hugging Face 下载失败时自动改用 hf-mirror。"
+        checked={settings.chinaMirror}
+        onChange={(value) => onChange({ chinaMirror: value })}
+      />
+
+      <div className="model-list">
+        <h3>
+          断句与声纹 <small>随识别模型补全</small>
+        </h3>
+        <div className="model-item">
+          <b>Silero VAD（断句）</b>
+          <ModelDownloadRow model="vad" />
+        </div>
+        <div className="model-item">
+          <b>CAM++（区分发言人）</b>
+          <ModelDownloadRow model="speaker" />
+        </div>
+      </div>
+
+      <div className="model-list">
+        <h3>
+          会后整场分人 <small>按需下载</small>
+        </h3>
+        <div className="model-item">
+          <b>pyannote 3.0（分段）</b>
+          <ModelDownloadRow model="diarization" />
+        </div>
+      </div>
+
+      {note && <p className="hint">{note}</p>}
+
+      <p className="hint">
+        模型不随安装包分发，下载后按固定大小与 SHA-256 校验，文件在数据目录的 models/
+        下。断句或声纹缺失时，单独点一次下载即可补齐。
+      </p>
+    </section>
+  );
+}
+
 /// 数据目录：默认在系统位置，也可以搬到别的磁盘；重启后生效。
 function StorageCard() {
   const [status, setStatus] = useState<DataDirStatus | null>(null);
@@ -2371,6 +2465,18 @@ function StorageCard() {
       </p>
       {note && <p className="hint">{note}</p>}
       {error && <p className="error-text">{error}</p>}
+
+      {/* 普通用户不会配 WebDAV / S3，默认收起；需要的人点开就有完整能力。 */}
+      <details className="advanced">
+        <summary>
+          <span>高级：云备份与跨设备迁移</span>
+          <small>默认关闭，需要自备 WebDAV / S3 或另一台 Mac</small>
+        </summary>
+        <div className="advanced-body">
+          <SyncCard />
+          <PairingCard />
+        </div>
+      </details>
     </section>
   );
 }
