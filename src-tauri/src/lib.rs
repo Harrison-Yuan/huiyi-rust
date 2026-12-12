@@ -860,7 +860,7 @@ fn start_meeting(app: AppHandle, state: State<'_, AppState>) -> Result<MeetingSt
     let model = AsrModel::parse(&settings.asr_model);
     if !models.is_ready(model) {
         return Err(format!(
-            "{} 的本地模型尚未下载，请先运行 huiyi-cli models 或在设置里下载",
+            "{} 的识别模型还没下载，请在「设置 → 界面与收听 → 识别模型」里点「下载模型」",
             model.display_name()
         ));
     }
@@ -1573,6 +1573,118 @@ fn pick_media_file() -> Result<Option<String>, String> {
     Err("当前平台请把文件拖进窗口导入".into())
 }
 
+/// 当前数据目录与默认目录；界面用它展示与「恢复默认」。
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataDirStatus {
+    /// 本次运行实际使用的目录。
+    current: String,
+    /// 重启后会使用的目录（用户改过目录时和 current 不同）。
+    configured: String,
+    default: String,
+    custom: bool,
+}
+
+#[tauri::command]
+fn data_dir_status() -> DataDirStatus {
+    let configured = huiyi_core::paths::configured_data_root()
+        .unwrap_or_else(huiyi_core::paths::default_data_root);
+    DataDirStatus {
+        current: paths().roaming.display().to_string(),
+        configured: configured.display().to_string(),
+        default: huiyi_core::paths::default_data_root().display().to_string(),
+        custom: huiyi_core::paths::configured_data_root().is_some(),
+    }
+}
+
+/// 用系统对话框挑一个文件夹作为数据目录；取消时返回 None。
+#[tauri::command]
+fn pick_data_folder() -> Result<Option<String>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"POSIX path of (choose folder with prompt "选择会译的数据目录")"#;
+        let output = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .output()
+            .map_err(|error| format!("无法打开文件夹对话框：{error}"))?;
+        if !output.status.success() {
+            // 用户按了取消。
+            return Ok(None);
+        }
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let path = raw.trim_end_matches('/');
+        Ok(if path.is_empty() {
+            None
+        } else {
+            Some(path.to_string())
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("当前平台还不能在应用内选择数据目录".into())
+}
+
+/// 切换数据目录：空目录先迁移，已有会译数据的目录直接切换；重启后生效。
+#[tauri::command(async)]
+fn set_data_dir(path: Option<String>, state: State<'_, AppState>) -> Result<String, String> {
+    // 会议或模型下载进行中改目录，容易让一半数据留在旧位置。
+    if state
+        .meeting
+        .lock()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+    {
+        return Err("请先结束会议再更改数据目录".into());
+    }
+    if state
+        .model_download
+        .lock()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+    {
+        return Err("模型下载完成后再更改数据目录".into());
+    }
+
+    let current = paths().roaming.clone();
+    let Some(text) = path else {
+        huiyi_core::paths::set_configured_data_root(None)?;
+        return Ok("已恢复默认数据目录，重启会译后生效".into());
+    };
+
+    let target = std::path::PathBuf::from(text);
+    if target == current {
+        return Err("这已经是当前数据目录".into());
+    }
+    huiyi_core::paths::validate_data_root(&target)?;
+
+    // 目标里已有会译数据（例如切回旧目录）：只改指针，不覆盖。
+    if target.join("settings.json").is_file() {
+        huiyi_core::paths::set_configured_data_root(Some(&target))?;
+        return Ok("已切换到这份已有数据，重启会译后生效".into());
+    }
+    if dir_has_entries(&target) {
+        // 不往用户的其它文件夹里混入会译数据。
+        return Err("请选择空文件夹，或一个已有的会译数据目录".into());
+    }
+
+    let bytes = huiyi_core::paths::migrate_data(&current, &target)?;
+    huiyi_core::paths::set_configured_data_root(Some(&target))?;
+    Ok(format!(
+        "已复制约 {:.0} MB 到新目录；重启会译后生效，旧目录会保留",
+        bytes as f64 / 1_000_000.0
+    ))
+}
+
+/// 目录里除了 Finder 的 `.DS_Store` 之外还有没有别的东西。
+fn dir_has_entries(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy() != ".DS_Store")
+        })
+        .unwrap_or(false)
+}
+
 /// 导入音频/视频：解码 → VAD 断句 → 识别 → 写入会议库。可能要跑几十秒，放后台线程。
 #[tauri::command(async)]
 fn import_media(path: String, state: State<'_, AppState>) -> Result<SessionSummary, String> {
@@ -2219,7 +2331,7 @@ fn ptt_release(state: State<'_, AppState>) -> Result<Option<InterpretResult>, St
     let model = AsrModel::parse(&settings.asr_model);
     if !models.is_ready(model) {
         return Err(format!(
-            "{} 的本地模型尚未下载，请先运行 huiyi-cli models",
+            "{} 的识别模型还没下载，请在「设置 → 界面与收听 → 识别模型」里点「下载模型」",
             model.display_name()
         ));
     }
@@ -3492,6 +3604,9 @@ pub fn run() {
             pick_media_file,
             import_media,
             cancel_import,
+            data_dir_status,
+            pick_data_folder,
+            set_data_dir,
             model_status,
             download_model,
             cancel_model_download,

@@ -14,6 +14,14 @@ export interface AppInfo {
   systemAudio: string;
 }
 
+/** 数据目录：current 是本次运行用的，configured 是重启后用的。 */
+export interface DataDirStatus {
+  current: string;
+  configured: string;
+  default: string;
+  custom: boolean;
+}
+
 export interface AiProvider {
   id: string;
   preset: string;
