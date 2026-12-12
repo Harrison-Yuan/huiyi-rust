@@ -221,9 +221,14 @@ export function App() {
   const [meetingLines, setMeetingLines] = useState<TranscriptLine[]>([]);
   const [liveNotes, setLiveNotes] = useState<MeetingNotes | null>(null);
   const [modelStates, setModelStates] = useState<ModelFileStatus[]>([]);
-  // 下载可能从首次引导发起、在实时面板继续，所以进度放在 App 这一层。
+  // 下载可能从首次引导发起、在实时面板继续，所以进度、排队与结果提示都放在 App 这一层：
+  // 切换页面或设置标签只会卸载视图，下载本身与进度都不会丢。
   const [modelDownload, setModelDownload] =
     useState<ModelProgressPayload | null>(null);
+  const [modelNotes, setModelNotes] = useState<Record<string, string>>({});
+  const downloadingModel = useRef<string | null>(null);
+  const downloadQueue = useRef<string[]>([]);
+  const beginDownload = useRef<(model: string) => void>(() => {});
   const [partials, setPartials] = useState<PartialLine[]>([]);
   const [meetingBusy, setMeetingBusy] = useState(false);
   const [meetingError, setMeetingError] = useState<string | null>(null);
@@ -534,6 +539,91 @@ export function App() {
     };
   }, []);
 
+  // 下载统一由 App 发起：视图卸载只是不再显示，进度、排队与结果都不受影响。
+  const finishModelDownload = useCallback(
+    (model: string, failure?: string) => {
+      if (downloadingModel.current !== model) return;
+      downloadingModel.current = null;
+      setModelDownload(null);
+      api.modelStatus().then(setModelStates).catch(() => {});
+      const cancelled = !!failure && failure.includes("取消");
+      if (failure) {
+        downloadQueue.current = [];
+        setModelNotes((previous) => ({
+          ...previous,
+          [model]: cancelled ? "已取消下载" : failure,
+        }));
+        if (!cancelled) setError(failure);
+        return;
+      }
+      setModelNotes((previous) => ({ ...previous, [model]: "模型已下载并通过校验" }));
+      const next = downloadQueue.current.shift();
+      if (next) beginDownload.current(next);
+    },
+    [],
+  );
+
+  const beginModelDownload = useCallback(
+    (model: string) => {
+      downloadingModel.current = model;
+      setModelNotes((previous) => {
+        if (!(model in previous)) return previous;
+        const next = { ...previous };
+        delete next[model];
+        return next;
+      });
+      setModelDownload({ model, downloaded: 0, total: 0 });
+      api.downloadModel(model).catch((reason) => {
+        finishModelDownload(
+          model,
+          reason instanceof Error ? reason.message : String(reason),
+        );
+      });
+    },
+    [finishModelDownload],
+  );
+
+  useEffect(() => {
+    beginDownload.current = beginModelDownload;
+  }, [beginModelDownload]);
+
+  const requestModelDownload = useCallback(
+    (model: string) => {
+      if (!model || downloadingModel.current === model) return;
+      // 同一时间只跑一个下载：并发写同一批 .part 会互相踩。
+      if (downloadingModel.current) {
+        downloadQueue.current = [
+          ...downloadQueue.current.filter((id) => id !== model),
+          model,
+        ];
+        return;
+      }
+      beginModelDownload(model);
+    },
+    [beginModelDownload],
+  );
+
+  const requestModelDownloads = useCallback(
+    (models: string[]) => {
+      const fresh = models.filter(
+        (id) => id && id !== downloadingModel.current && !downloadQueue.current.includes(id),
+      );
+      if (fresh.length === 0) return;
+      downloadQueue.current = [...downloadQueue.current, ...fresh];
+      if (!downloadingModel.current) {
+        const next = downloadQueue.current.shift();
+        if (next) beginModelDownload(next);
+      }
+    },
+    [beginModelDownload],
+  );
+
+  const cancelModelDownload = useCallback((model: string) => {
+    downloadQueue.current = [];
+    setModelNotes((previous) => ({ ...previous, [model]: "正在取消…" }));
+    api.cancelModelDownload().catch(() => {});
+  }, []);
+
   // 保留录音 + 声纹分人才会用到分段模型；条件满足就提前下载，避免会后才发现缺模型。
   useEffect(() => {
     if (!settings || diarizationPrefetch.current) return;
@@ -543,12 +633,14 @@ export function App() {
     const diarization = modelStates.find((model) => model.id === "diarization");
     if (!asr?.ready || !diarization || diarization.ready) return;
     diarizationPrefetch.current = true;
-    api.downloadModel("diarization").catch(() => {
-      // 不自动重试：网络不好时避免反复请求，用户可在「本机模型」里手动补。
-      setModelDownload(null);
-      api.modelStatus().then(setModelStates).catch(() => {});
-    });
-  }, [settings, modelStates, meeting.state, modelDownload]);
+    requestModelDownload("diarization");
+  }, [
+    settings,
+    modelStates,
+    meeting.state,
+    modelDownload,
+    requestModelDownload,
+  ]);
 
   // 识别模型是否就绪：没下载时在顶部提醒，并随下载完成自动刷新。
   useEffect(() => {
@@ -568,20 +660,23 @@ export function App() {
     };
 
     add(listen<ModelProgressPayload>("model-progress", (event) => {
+      // 只认当前这次下载，取消后残留的事件不会把进度条又点亮。
+      if (downloadingModel.current !== event.payload.model) return;
       setModelDownload(event.payload);
     }));
     add(
       listen<{ model: string }>("model-ready", (event) => {
-        // 下载结束（成功）后清掉进度，实时面板据此把「下载中」换回可开始。
-        setModelDownload((previous) =>
-          previous && previous.model === event.payload.model ? null : previous,
-        );
+        // 下载结束（成功）后清掉进度并接着补队列里的下一个；实时面板据此把「下载中」换回可开始。
+        finishModelDownload(event.payload.model);
         refresh();
       }),
     );
     add(
       listen<string>("model-error", (event) => {
-        setModelDownload(null);
+        // 会后自动重分人时的后台下载失败：不影响界面上正在进行的下载。
+        setModelDownload((previous) =>
+          previous && previous.model === event.payload ? null : previous,
+        );
         setMessage(
           event.payload === "diarization"
             ? "会后分人模型没下载成功，本次未重新分人；可在「设置 → 常规 → 本机模型」重试。"
@@ -595,7 +690,7 @@ export function App() {
       disposed = true;
       stops.forEach((stop) => stop());
     };
-  }, []);
+  }, [finishModelDownload]);
 
   useEffect(() => {
     if (meeting.state !== "listening") return;
@@ -1453,18 +1548,16 @@ export function App() {
         ? "会议已暂停"
         : "空闲";
 
-  // 下载失败或取消时后端不发事件，靠界面把全局「下载中」收掉。
-  const settleModelDownload = () => {
-    setModelDownload(null);
-    api.modelStatus().then(setModelStates).catch(() => {});
-  };
-
   // 首次启动：先把权限和识别模型走完，未完成时不进主界面。
   if (settings && !settings.onboardingDone) {
     return (
       <SetupView
         settings={settings}
         platform={info?.platform}
+        modelDownload={modelDownload}
+        modelNote={modelNotes[settings.asrModel] ?? null}
+        onDownloadModel={requestModelDownload}
+        onCancelModelDownload={cancelModelDownload}
         onFinish={finishOnboarding}
       />
     );
@@ -1615,7 +1708,9 @@ export function App() {
             model={settings?.asrModel ?? ""}
             modelMissing={modelMissing}
             modelDownload={modelDownload}
-            onModelDownloadSettled={settleModelDownload}
+            modelNote={modelNotes[settings?.asrModel ?? ""] ?? null}
+            onDownloadModel={requestModelDownload}
+            onCancelModelDownload={cancelModelDownload}
             translationOn={settings?.translationOn ?? false}
             target={settings?.target ?? "auto"}
             speakTarget={settings?.speakTarget ?? "auto"}
@@ -1678,6 +1773,11 @@ export function App() {
             keyInput={keyInput}
             hasKey={hasKey}
             models={models}
+            modelDownload={modelDownload}
+            modelNotes={modelNotes}
+            onDownloadModel={requestModelDownload}
+            onDownloadModels={requestModelDownloads}
+            onCancelModelDownload={cancelModelDownload}
             busy={busy}
             message={message}
             error={error}

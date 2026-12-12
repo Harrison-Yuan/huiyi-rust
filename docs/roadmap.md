@@ -840,6 +840,7 @@ UI 参考（只参考交互与信息结构）：
 - [x] 侧栏产品图标改为 26px，去掉重复的 CSS 渐变底与圆角，只保留 `drop-shadow`，与 Voxril 的 `VoxMark` 一致
 - [x] 应用图标按 Voxril 的构图重做：1024 的 `icon.png`（内容缩到 84%、背景透明，不再带白底白边）、1024 的 `icon.icns`、256 的 `icon.ico`；`bundle.icon` 只列这三种
 - [x] 主二进制改名 `Meetra`（`autobins = false` + `[[bin]]`），程序坞与进程名不再显示 `huiyi-rust`；包名与 `-p huiyi-rust` 开发命令不变
+- [x] 模型下载改由 App 层统一发起：进度、排队与结果提示都在 App，切换页面或设置标签不再打断或丢失进度；同一时间只跑一个下载，其余排队，避免并发写同一批 `.part`
 - [x] `macOS.signingIdentity` 改为 `null`：本地仍是 ad-hoc，CI 配了证书才签名，避免写死 `-` 让 secrets 失效
 - [x] 重写 `.github/workflows/release.yml`：推 `v*` tag / 手动指定 tag 触发，版本号取 tag，按提交前缀生成更新说明，`hdiutil` 生成 DMG（绕开 Finder AppleScript），可选签名与公证，分平台 `SHA256SUMS-macos.txt`，正式发布而非草稿
 - [x] 新增 `.github/workflows/release-windows.yml`：同一 tag 构建 NSIS 安装包，`SHA256SUMS-windows.txt`，与 macOS 合并到同一个 Release

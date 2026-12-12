@@ -14,6 +14,7 @@ import type {
   MediaPermissionStatus,
   MicUsage,
   ModelFileStatus,
+  ModelProgressPayload,
   NoteTemplate,
   PairingCode,
   ProviderPreset,
@@ -37,6 +38,12 @@ interface Props {
   keyInput: string;
   hasKey: boolean;
   models: string[];
+  /** 模型下载由 App 层统一发起：切标签、切页面都不会打断进度。 */
+  modelDownload: ModelProgressPayload | null;
+  modelNotes: Record<string, string>;
+  onDownloadModel: (model: string) => void;
+  onDownloadModels: (models: string[]) => void;
+  onCancelModelDownload: (model: string) => void;
   busy: string | null;
   message: string | null;
   error: string | null;
@@ -242,7 +249,15 @@ export function SettingsView(props: Props) {
           </Field>
         </section>
 
-        <LocalModelsCard settings={settings} onChange={props.onChange} />
+        <LocalModelsCard
+          settings={settings}
+          onChange={props.onChange}
+          modelDownload={props.modelDownload}
+          modelNotes={props.modelNotes}
+          onDownloadModel={props.onDownloadModel}
+          onDownloadModels={props.onDownloadModels}
+          onCancelModelDownload={props.onCancelModelDownload}
+        />
         </>
         )}
 
@@ -2230,13 +2245,21 @@ function InputCheckCard({
 function LocalModelsCard({
   settings,
   onChange,
+  modelDownload,
+  modelNotes,
+  onDownloadModel,
+  onDownloadModels,
+  onCancelModelDownload,
 }: {
   settings: AppSettings;
   onChange: (patch: Partial<AppSettings>) => void;
+  modelDownload: ModelProgressPayload | null;
+  modelNotes: Record<string, string>;
+  onDownloadModel: (model: string) => void;
+  onDownloadModels: (models: string[]) => void;
+  onCancelModelDownload: (model: string) => void;
 }) {
   const [statuses, setStatuses] = useState<ModelFileStatus[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
 
   const refresh = () => {
     api.modelStatus().then(setStatuses).catch(() => {});
@@ -2275,23 +2298,17 @@ function LocalModelsCard({
   const allReady =
     statuses.length > 0 && ids.every((id) => statusOf(id)?.ready === true);
 
-  const downloadAll = async () => {
-    setBusy(true);
-    setNote(null);
-    try {
-      for (const id of missing) {
-        setNote(`正在补齐 ${statusOf(id)?.name ?? id}…`);
-        await api.downloadModel(id);
-      }
-      setNote("本机模型已全部就绪");
-      refresh();
-    } catch (reason) {
-      setNote(reason instanceof Error ? reason.message : String(reason));
-      refresh();
-    } finally {
-      setBusy(false);
-    }
-  };
+  // 下载状态取 App 层的全局值：切标签、切页面都不会打断，回来还能看到进度。
+  const row = (id: string) => (
+    <ModelDownloadRow
+      model={id}
+      downloading={modelDownload?.model === id}
+      progress={modelDownload?.model === id ? modelDownload : null}
+      note={modelNotes[id] ?? null}
+      onDownload={onDownloadModel}
+      onCancel={onCancelModelDownload}
+    />
+  );
 
   return (
     <section className="card">
@@ -2299,15 +2316,15 @@ function LocalModelsCard({
         <h2>本机模型</h2>
         {allReady ? (
           <span className="pill green">全部就绪</span>
+        ) : modelDownload ? (
+          <span className="pill">正在补齐…</span>
         ) : (
           <button
             className="ghost small"
-            disabled={busy || missing.length === 0}
-            onClick={() => void downloadAll()}
+            disabled={missing.length === 0}
+            onClick={() => onDownloadModels(missing)}
           >
-            {busy
-              ? "正在补齐…"
-              : `一键补齐${missingBytes > 0 ? ` · 约 ${Math.round(missingBytes / 1_000_000)} MB` : ""}`}
+            {`一键补齐${missingBytes > 0 ? ` · 约 ${Math.round(missingBytes / 1_000_000)} MB` : ""}`}
           </button>
         )}
       </div>
@@ -2328,7 +2345,7 @@ function LocalModelsCard({
         </select>
       </Field>
 
-      <ModelDownloadRow model={settings.asrModel} />
+      {row(settings.asrModel)}
 
       <Toggle
         label="优先使用国内镜像下载模型"
@@ -2343,11 +2360,11 @@ function LocalModelsCard({
         </h3>
         <div className="model-item">
           <b>Silero VAD（断句）</b>
-          <ModelDownloadRow model="vad" />
+          {row("vad")}
         </div>
         <div className="model-item">
           <b>CAM++（区分发言人）</b>
-          <ModelDownloadRow model="speaker" />
+          {row("speaker")}
         </div>
       </div>
 
@@ -2357,11 +2374,9 @@ function LocalModelsCard({
         </h3>
         <div className="model-item">
           <b>pyannote 3.0（分段）</b>
-          <ModelDownloadRow model="diarization" />
+          {row("diarization")}
         </div>
       </div>
-
-      {note && <p className="hint">{note}</p>}
 
       <p className="hint">
         模型不随安装包分发，下载后按固定大小与 SHA-256 校验，文件在数据目录的 models/

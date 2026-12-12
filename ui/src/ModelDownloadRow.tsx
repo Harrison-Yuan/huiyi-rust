@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
-import type { ModelFileStatus, ModelProgressPayload } from "./types";
+import type { ModelFileStatus } from "./types";
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
@@ -12,27 +12,24 @@ function formatBytes(bytes: number): string {
 
 interface Props {
   model: string;
-  /** 后台已经在下载时，从全局 model-progress 传进来，任何页面都能看到进度。 */
-  progress?: { downloaded: number; total: number } | null;
+  /** 下载由 App 层统一发起，切页面不会打断，回到页面还能接着看进度。 */
   downloading?: boolean;
-  /** 下载结束（完成、失败或取消）时通知外层清掉全局状态。 */
-  onSettled?: () => void;
+  progress?: { downloaded: number; total: number } | null;
+  note?: string | null;
+  onDownload?: (model: string) => void;
+  onCancel?: (model: string) => void;
 }
 
-/// 识别模型的下载状态与入口：没有它就没法开始会议，设置页与首次引导共用。
+/// 单个模型的下载状态与入口：设置页、首次引导与实时面板共用。
 export function ModelDownloadRow({
   model,
-  progress: externalProgress,
   downloading,
-  onSettled,
+  progress,
+  note,
+  onDownload,
+  onCancel,
 }: Props) {
   const [status, setStatus] = useState<ModelFileStatus | null>(null);
-  const [localProgress, setLocalProgress] = useState<{
-    downloaded: number;
-    total: number;
-  } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
 
   const refresh = () => {
     api
@@ -61,57 +58,7 @@ export function ModelDownloadRow({
     };
   }, [model]);
 
-  useEffect(() => {
-    let disposed = false;
-    const stops: Array<() => void> = [];
-    listen<ModelProgressPayload>("model-progress", (event) => {
-      if (event.payload.model !== model) return;
-      setLocalProgress({
-        downloaded: event.payload.downloaded,
-        total: event.payload.total,
-      });
-    })
-      .then((stop) => (disposed ? stop() : stops.push(stop)))
-      .catch(() => {});
-    return () => {
-      disposed = true;
-      stops.forEach((stop) => stop());
-    };
-  }, [model]);
-
-  const download = async () => {
-    setBusy(true);
-    setNote(null);
-    setLocalProgress({
-      downloaded: status?.verifiedBytes ?? 0,
-      total: status?.totalBytes ?? 0,
-    });
-    try {
-      await api.downloadModel(model);
-      refresh();
-      setNote("模型已下载并通过校验");
-    } catch (reason) {
-      const message = reason instanceof Error ? reason.message : String(reason);
-      setNote(message.includes("下载已取消") ? "已取消下载" : message);
-      refresh();
-    } finally {
-      setBusy(false);
-      setLocalProgress(null);
-      onSettled?.();
-    }
-  };
-
-  const cancel = () => {
-    setNote("正在取消…");
-    api
-      .cancelModelDownload()
-      .catch(() => {})
-      .finally(() => onSettled?.());
-  };
-
-  // 自己点的下载和别处（首次引导 / 实时面板）发起的下载可能同时存在，按同一份状态显示。
-  const active = busy || !!downloading;
-  const progress = localProgress ?? externalProgress ?? null;
+  const active = !!downloading;
   const percent =
     progress && progress.total > 0
       ? Math.min(100, (progress.downloaded / progress.total) * 100)
@@ -126,24 +73,34 @@ export function ModelDownloadRow({
           </span>
         ) : (
           <span className="muted">
-            未下载
+            {active
+              ? "下载中"
+              : "未下载"}
             {status ? ` · 共 ${formatBytes(status.totalBytes)}` : ""}
-            {status && status.verifiedBytes > 0
+            {status && status.verifiedBytes > 0 && !active
               ? `（已下载 ${formatBytes(status.verifiedBytes)}）`
               : ""}
           </span>
         )}
         {active ? (
-          <button className="ghost small" onClick={cancel}>
+          <button
+            className="ghost small"
+            onClick={() => onCancel?.(model)}
+            disabled={!onCancel}
+          >
             取消下载
           </button>
         ) : status?.ready ? null : (
-          <button className="ghost small" onClick={() => void download()}>
+          <button
+            className="ghost small"
+            onClick={() => onDownload?.(model)}
+            disabled={!onDownload}
+          >
             下载模型
           </button>
         )}
       </div>
-      {active && progress && (
+      {active && progress && progress.total > 0 && (
         <div className="model-bar">
           <span className="track">
             <span className="fill" style={{ width: `${percent}%` }} />

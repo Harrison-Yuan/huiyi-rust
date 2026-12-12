@@ -41,7 +41,9 @@ interface Props {
   modelMissing: boolean;
   /** 后台下载进度（可能是在首次引导里发起的）。 */
   modelDownload: { model: string; downloaded: number; total: number } | null;
-  onModelDownloadSettled: () => void;
+  modelNote: string | null;
+  onDownloadModel: (model: string) => void;
+  onCancelModelDownload: (model: string) => void;
   /** 字幕翻译：把我听到的译成我的语言。 */
   translationOn: boolean;
   target: string;
@@ -80,7 +82,9 @@ export function LiveView({
   model,
   modelMissing,
   modelDownload,
-  onModelDownloadSettled,
+  modelNote,
+  onDownloadModel,
+  onCancelModelDownload,
   translationOn,
   target,
   speakTarget,
@@ -163,7 +167,9 @@ export function LiveView({
               modelDownload?.model === model ? modelDownload : null
             }
             downloading={modelDownload?.model === model}
-            onSettled={onModelDownloadSettled}
+            note={modelNote}
+            onDownload={onDownloadModel}
+            onCancel={onCancelModelDownload}
           />
         </section>
       )}

@@ -19,12 +19,25 @@ interface Props {
   settings: AppSettings;
   /// 来自 app_info；只有 macOS 才有屏幕录制授权这回事。
   platform?: string;
+  /** 模型下载由 App 层发起，引导结束后进度仍在。 */
+  modelDownload: { model: string; downloaded: number; total: number } | null;
+  modelNote: string | null;
+  onDownloadModel: (model: string) => void;
+  onCancelModelDownload: (model: string) => void;
   onFinish: () => void;
 }
 
 /// 首次启动两步：授权 → 下载识别模型（可跳过，进入后在实时面板继续下载）。
 /// 不配置 AI 也能记录逐字稿与免费翻译，所以 AI 不占步骤，只在页脚提一句。
-export function SetupView({ settings, platform, onFinish }: Props) {
+export function SetupView({
+  settings,
+  platform,
+  modelDownload,
+  modelNote,
+  onDownloadModel,
+  onCancelModelDownload,
+  onFinish,
+}: Props) {
   const [permissions, setPermissions] = useState<MediaPermissionStatus | null>(
     null,
   );
@@ -201,7 +214,16 @@ export function SetupView({ settings, platform, onFinish }: Props) {
           <p className="muted">
             逐字稿在本机识别，首次使用需要下载一次（约 240 MB），之后开会不用联网；现在不下载也能先进入。
           </p>
-          <ModelDownloadRow model={settings.asrModel} />
+          <ModelDownloadRow
+            model={settings.asrModel}
+            downloading={modelDownload?.model === settings.asrModel}
+            progress={
+              modelDownload?.model === settings.asrModel ? modelDownload : null
+            }
+            note={modelNote}
+            onDownload={onDownloadModel}
+            onCancel={onCancelModelDownload}
+          />
         </section>
       </div>
 
