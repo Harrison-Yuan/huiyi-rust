@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api } from "./api";
+import { formatClock, formatDuration } from "./format";
 import { LiveView } from "./LiveView";
 import { RecordsView } from "./RecordsView";
 import { SetupView } from "./SetupView";
@@ -23,6 +25,7 @@ import type {
   MicPayload,
   MicUser,
   ModelFileStatus,
+  ModelProgressPayload,
   MeetingNotes,
   NoteTemplate,
   NotesReadyPayload,
@@ -60,8 +63,110 @@ function newProvider(preset: ProviderPreset | undefined): AiProvider | null {
   };
 }
 
+/** 结果卡和「复制纪要」共用一份 Markdown；没有纪要时退回逐字稿。 */
+function sessionMarkdown(session: Session): string {
+  const notes = session.notes;
+  if (!notes) {
+    return [
+      `# ${session.title}`,
+      ...session.lines.map(
+        (line) =>
+          `- ${formatClock(line.t)} ${line.src}${line.dst ? `\n  ${line.dst}` : ""}`,
+      ),
+    ].join("\n\n");
+  }
+  const parts = [`# ${notes.title ?? session.title}`];
+  if (notes.summary) parts.push(notes.summary);
+  if (notes.topics.length > 0) {
+    parts.push(
+      "## 议题\n" +
+        notes.topics
+          .map(
+            (topic) =>
+              `- ${formatClock(topic.start)} ${topic.title}${topic.summary ? `：${topic.summary}` : ""}`,
+          )
+          .join("\n"),
+    );
+  }
+  notes.sections?.forEach((section) => {
+    if (section.items.length === 0) return;
+    parts.push(
+      `## ${section.title}\n` +
+        section.items
+          .map((item) => `- ${item.text}${item.owner ? ` · ${item.owner}` : ""}`)
+          .join("\n"),
+    );
+  });
+  const block = (title: string, items: MeetingNotes["conclusions"]) => {
+    if (items.length === 0) return;
+    parts.push(
+      `## ${title}\n` +
+        items
+          .map((item) => `- ${item.text}${item.owner ? ` · ${item.owner}` : ""}`)
+          .join("\n"),
+    );
+  };
+  block("结论", notes.conclusions);
+  block("待办", notes.todos);
+  if (notes.terms.length > 0) {
+    parts.push(
+      "## 术语\n" +
+        notes.terms
+          .map((term) => `- ${term.name}${term.note ? `：${term.note}` : ""}`)
+          .join("\n"),
+    );
+  }
+  return parts.join("\n\n");
+}
+
+/** 侧栏图标：统一 1.6px 描边，避免引入图标库。 */
+function NavIcon({ name }: { name: "live" | "records" | "todos" | "settings" }) {
+  const paths: Record<typeof name, ReactNode> = {
+    live: (
+      <>
+        <path d="M3 12h3.2l2.3-6.5 4 13 2.3-6.5H21" />
+      </>
+    ),
+    records: (
+      <>
+        <path d="M7 3.6h6.6L18 8v12.4H7z" />
+        <path d="M13.4 3.6V8H18" />
+        <path d="M9.8 12.6h5.2M9.8 16h5.2" />
+      </>
+    ),
+    todos: (
+      <>
+        <rect x="3.8" y="3.8" width="16.4" height="16.4" rx="5" />
+        <path d="M8.4 12.2l2.5 2.5 4.8-5.2" />
+      </>
+    ),
+    settings: (
+      <>
+        <path d="M4 7.2h8.4M16.4 7.2H20M4 16.8h3.2M11.2 16.8H20" />
+        <circle cx="14.4" cy="7.2" r="2.2" />
+        <circle cx="9.2" cy="16.8" r="2.2" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      className="nav-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[name]}
+    </svg>
+  );
+}
+
 export function App() {
-  const [view, setView] = useState<View>("records");
+  // 打开就停在实时面板：开会是最高频的动作，不该先去历史列表里找入口。
+  const [view, setView] = useState<View>("live");
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   // 事件回调里读不到最新的 settings，线下模式的判断走 ref。
@@ -90,6 +195,12 @@ export function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
+  /** 自动保存的状态，设置页右上角显示。 */
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">(
+    "idle",
+  );
+  const saveTimer = useRef<number | null>(null);
+  const autoSaveReady = useRef(false);
 
   const [micOn, setMicOn] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
@@ -108,9 +219,17 @@ export function App() {
   const [meetingLines, setMeetingLines] = useState<TranscriptLine[]>([]);
   const [liveNotes, setLiveNotes] = useState<MeetingNotes | null>(null);
   const [modelStates, setModelStates] = useState<ModelFileStatus[]>([]);
+  // 下载可能从首次引导发起、在实时面板继续，所以进度放在 App 这一层。
+  const [modelDownload, setModelDownload] =
+    useState<ModelProgressPayload | null>(null);
   const [partials, setPartials] = useState<PartialLine[]>([]);
   const [meetingBusy, setMeetingBusy] = useState(false);
   const [meetingError, setMeetingError] = useState<string | null>(null);
+  // 会后结果卡：保存成功才出现；纪要异步生成，notes-ready 到达后原地刷新。
+  const [result, setResult] = useState<{
+    session: Session;
+    elapsed: number;
+  } | null>(null);
 
   const [importing, setImporting] = useState(false);
   const [exportPath, setExportPath] = useState<string | null>(null);
@@ -195,6 +314,26 @@ export function App() {
       }
     })();
   }, [loadWorkspace]);
+
+  // 改动即保存：防抖 400ms，拖滑块时不会每一帧都写盘。第一次加载不算改动。
+  useEffect(() => {
+    if (!settings) return;
+    if (!autoSaveReady.current) {
+      autoSaveReady.current = true;
+      return;
+    }
+    setSaveState("saving");
+    if (saveTimer.current) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      api
+        .saveSettings(settings)
+        .then(() => setSaveState("saved"))
+        .catch((reason) => {
+          setSaveState("idle");
+          setError(readError(reason));
+        });
+    }, 400);
+  }, [settings]);
 
   useEffect(() => {
     const id = providerDraft?.id;
@@ -354,6 +493,12 @@ export function App() {
                 previous && previous.id === sessionId ? latest : previous,
               );
               setLiveNotes(latest.notes ?? null);
+              // 结果卡通常先于纪要出现，纪要落地后原地补上。
+              setResult((previous) =>
+                previous && previous.session.id === sessionId
+                  ? { ...previous, session: latest }
+                  : previous,
+              );
             }
           })
           .catch(() => {});
@@ -394,16 +539,32 @@ export function App() {
     };
     refresh();
     let disposed = false;
-    let stop: (() => void) | null = null;
-    listen("model-ready", () => refresh())
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else stop = unlisten;
-      })
-      .catch(() => {});
+    const stops: Array<() => void> = [];
+    const add = (stop: Promise<() => void>) => {
+      stop
+        .then((unlisten) => {
+          if (disposed) unlisten();
+          else stops.push(unlisten);
+        })
+        .catch(() => {});
+    };
+
+    add(listen<ModelProgressPayload>("model-progress", (event) => {
+      setModelDownload(event.payload);
+    }));
+    add(
+      listen<{ model: string }>("model-ready", (event) => {
+        // 下载结束（成功）后清掉进度，实时面板据此把「下载中」换回可开始。
+        setModelDownload((previous) =>
+          previous && previous.model === event.payload.model ? null : previous,
+        );
+        refresh();
+      }),
+    );
+
     return () => {
       disposed = true;
-      stop?.();
+      stops.forEach((stop) => stop());
     };
   }, []);
 
@@ -423,6 +584,21 @@ export function App() {
     const action = wanted ? api.subtitleShow() : api.subtitleHide();
     action.catch(() => {});
   }, [meeting.state, settings?.display]);
+
+  // 设置里的试听只是临时检查：离开设置页就停掉，避免和会议监听各说各话。
+  useEffect(() => {
+    if (view === "settings") return;
+    if (micOn) {
+      void api.stopMic().catch(() => {});
+      setMicOn(false);
+      setMicLevel(0);
+    }
+    if (systemAudioOn) {
+      void api.stopSystemAudio().catch(() => {});
+      setSystemAudioOn(false);
+      setSystemAudioLevel(0);
+    }
+  }, [view, micOn, systemAudioOn]);
 
   // 看有没有正在运行的会议软件，开会前提示一下；顺带查麦克风有没有被它们占用。
   useEffect(() => {
@@ -620,9 +796,22 @@ export function App() {
     );
   };
 
+  /** 服务商信息既在草稿里编辑，也立即并回设置，自动保存才能跟上。 */
+  const mergeProvider = (current: AppSettings, provider: AiProvider) => ({
+    ...current,
+    providers: [
+      ...current.providers.filter((item) => item.id !== provider.id),
+      provider,
+    ],
+    activeProviderId: provider.id,
+  });
+
   const patchProvider = (patch: Partial<AiProvider>) => {
-    setProviderDraft((previous) =>
-      previous ? { ...previous, ...patch } : previous,
+    if (!providerDraft) return;
+    const next = { ...providerDraft, ...patch };
+    setProviderDraft(next);
+    setSettings((previous) =>
+      previous ? mergeProvider(previous, next) : previous,
     );
   };
 
@@ -757,33 +946,11 @@ export function App() {
     }
   };
 
-  const saveSettings = async () => {
-    if (!settings || !providerDraft) return;
-    try {
-      setBusy("正在保存设置…");
-      const providers = [
-        ...settings.providers.filter(
-          (provider) => provider.id !== providerDraft.id,
-        ),
-        providerDraft,
-      ];
-      const next = {
-        ...settings,
-        providers,
-        activeProviderId: providerDraft.id,
-      };
-      await api.saveSettings(next);
-      setSettings(next);
-      setMessage("设置已保存");
-    } catch (reason) {
-      setError(readError(reason));
-    } finally {
-      setBusy(null);
-    }
-  };
-
   const selectProvider = (provider: AiProvider) => {
     setProviderDraft(provider);
+    setSettings((previous) =>
+      previous ? mergeProvider(previous, provider) : previous,
+    );
     setKeyInput("");
     setModels([]);
     setMessage(null);
@@ -793,16 +960,18 @@ export function App() {
     const preset = presets.find((item) => item.id === presetId);
     if (!preset) return;
     setModels([]);
-    setProviderDraft((previous) =>
-      previous
-        ? {
-            ...previous,
-            preset: preset.id,
-            name: preset.name,
-            baseUrl: preset.baseUrl,
-            model: preset.models[0] ?? "",
-          }
-        : newProvider(preset),
+    const base = providerDraft ?? newProvider(preset);
+    if (!base) return;
+    const next: AiProvider = {
+      ...base,
+      preset: preset.id,
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      model: preset.models[0] ?? "",
+    };
+    setProviderDraft(next);
+    setSettings((previous) =>
+      previous ? mergeProvider(previous, next) : previous,
     );
   };
 
@@ -811,6 +980,9 @@ export function App() {
     const provider = newProvider(preset);
     if (!provider) return;
     setProviderDraft(provider);
+    setSettings((previous) =>
+      previous ? mergeProvider(previous, provider) : previous,
+    );
     setKeyInput("");
     setModels([]);
     setMessage(null);
@@ -850,17 +1022,15 @@ export function App() {
     }
   };
 
-  /** 后端按设置里的会议形式决定麦克风怎么分人，点选就要立刻落盘。 */
+  /** 后端按设置里的会议形式决定麦克风怎么分人；改动交给自动保存落盘。 */
   const selectMeetingMode = (mode: MeetingMode) => {
-    if (!settings) return;
-    const next = { ...settings, meetingMode: mode };
-    setSettings(next);
-    api.saveSettings(next).catch((reason) => setError(readError(reason)));
+    patchSettings({ meetingMode: mode });
   };
 
   const startMeeting = async () => {
     setMeetingBusy(true);
     setMeetingError(null);
+    setResult(null);
     try {
       const status = await api.startMeeting();
       setMeeting(status);
@@ -888,6 +1058,7 @@ export function App() {
   };
 
   const stopMeeting = async () => {
+    const elapsed = meetingElapsed;
     setMeetingBusy(true);
     try {
       const saved = await api.stopMeeting();
@@ -899,7 +1070,17 @@ export function App() {
       });
       setPartials([]);
       if (saved) {
-        setSessions(await api.refreshSessions());
+        const [list, latest] = await Promise.all([
+          api.refreshSessions(),
+          api.getSession(saved),
+        ]);
+        setSessions(list);
+        if (latest) {
+          // 结束就把结果摆到眼前：纪要、结论、待办和下一步动作。
+          setSelectedId(saved);
+          setSession(latest);
+          setResult({ session: latest, elapsed });
+        }
       } else {
         setMessage("没有听到内容，未保存会议");
       }
@@ -908,6 +1089,40 @@ export function App() {
     } finally {
       setMeetingBusy(false);
     }
+  };
+
+  const closeResult = () => setResult(null);
+
+  const copyResult = () => {
+    if (!result) return;
+    navigator.clipboard
+      .writeText(sessionMarkdown(result.session))
+      .then(() => setMessage("纪要已复制"))
+      .catch((reason) => setError(readError(reason)));
+  };
+
+  const exportResult = async () => {
+    if (!result) return;
+    try {
+      const exported = await api.exportSession(result.session.id, "md");
+      setExportPath(exported.path);
+      setMessage("已导出到下载文件夹");
+    } catch (reason) {
+      setError(readError(reason));
+    }
+  };
+
+  const openResultTranscript = () => {
+    if (!result) return;
+    const id = result.session.id;
+    setResult(null);
+    setView("records");
+    void selectSession(id);
+  };
+
+  const openResultTodos = () => {
+    setResult(null);
+    setView("todos");
   };
 
   const captureSnapshot = async () => {
@@ -1158,6 +1373,32 @@ export function App() {
     loadWorkspace(next).catch((reason) => setError(readError(reason)));
   };
 
+  // 模型状态拿到之前不拦着开会，避免冷启动时误判成「没下载」。
+  const activeModel = settings
+    ? modelStates.find((model) => model.id === settings.asrModel)
+    : undefined;
+  const modelMissing = !!activeModel && !activeModel.ready;
+
+  // 底栏只讲一件事：会议现在在听什么。试听状态不再混进来。
+  const meetingLabel =
+    meeting.state === "listening"
+      ? settings?.meetingMode === "Room"
+        ? meeting.micEnabled
+          ? "正在听：共用麦克风"
+          : "麦克风已关闭"
+        : meeting.micEnabled
+          ? "正在听：电脑 + 麦克风"
+          : "正在听：电脑"
+      : meeting.state === "paused"
+        ? "会议已暂停"
+        : "空闲";
+
+  // 下载失败或取消时后端不发事件，靠界面把全局「下载中」收掉。
+  const settleModelDownload = () => {
+    setModelDownload(null);
+    api.modelStatus().then(setModelStates).catch(() => {});
+  };
+
   // 首次启动：先把权限和识别模型走完，未完成时不进主界面。
   if (settings && !settings.onboardingDone) {
     return (
@@ -1176,15 +1417,45 @@ export function App() {
           <img className="brand-mark" src="/meetra.svg" alt="Meetra" />
           <span className="brand-text">
             <b>会译</b>
-            <small>Meetra · Rust</small>
+            <small>Meetra</small>
           </span>
         </div>
 
+        <button
+          className={`sidebar-cta ${meeting.state !== "idle" ? "running" : ""}`}
+          disabled={meetingBusy}
+          onClick={() => {
+            if (meeting.state === "idle") void startMeeting();
+            else setView("live");
+          }}
+        >
+          <span className="sidebar-cta-dot" />
+          <span className="sidebar-cta-label">
+            {meeting.state === "idle"
+              ? "开始会议"
+              : meeting.state === "paused"
+                ? "会议已暂停"
+                : "回到实时面板"}
+          </span>
+          {meeting.state !== "idle" && (
+            <b className="sidebar-cta-clock">{formatClock(meetingElapsed)}</b>
+          )}
+        </button>
+
         <nav className="nav">
+          <button
+            className={`nav-item ${view === "live" ? "active" : ""}`}
+            onClick={() => setView("live")}
+          >
+            <NavIcon name="live" />
+            <span>实时面板</span>
+            {meeting.state !== "idle" && <small>收听中</small>}
+          </button>
           <button
             className={`nav-item ${view === "records" ? "active" : ""}`}
             onClick={() => setView("records")}
           >
+            <NavIcon name="records" />
             <span>会议记录</span>
             <span className="nav-count">{sessions.length}</span>
           </button>
@@ -1192,41 +1463,24 @@ export function App() {
             className={`nav-item ${view === "todos" ? "active" : ""}`}
             onClick={() => setView("todos")}
           >
+            <NavIcon name="todos" />
             <span>待办中心</span>
           </button>
           <button
             className={`nav-item ${view === "settings" ? "active" : ""}`}
             onClick={() => setView("settings")}
           >
+            <NavIcon name="settings" />
             <span>设置</span>
-          </button>
-          <button
-            className={`nav-item ${view === "live" ? "active" : ""}`}
-            onClick={() => setView("live")}
-          >
-            <span>实时面板</span>
-            {meeting.state !== "idle" && <small>收听中</small>}
           </button>
         </nav>
 
         <div className="sidebar-footer">
           <div className="status-row">
             <span
-              className={`status-dot ${
-                meeting.state !== "idle" || micOn || systemAudioOn ? "on" : ""
-              }`}
+              className={`status-dot ${meeting.state !== "idle" ? "on" : ""}`}
             />
-            <span>
-              {meeting.state === "listening"
-                ? "会议收听中"
-                : meeting.state === "paused"
-                  ? "会议已暂停"
-                  : systemAudioOn
-                    ? "系统声音监听中"
-                    : micOn
-                      ? "麦克风监听中"
-                      : "空闲"}
-            </span>
+            <span>{meetingLabel}</span>
           </div>
           <div className="footer-meta">
             {info ? `${info.platform} · 内核 ${info.version}` : "正在读取…"}
@@ -1250,7 +1504,9 @@ export function App() {
           !modelStates.some(
             (model) => model.id === settings.asrModel && model.ready,
           ) &&
-          view !== "settings" && (
+          view !== "settings" &&
+          // 实时面板里已经有下载入口，不再重复提示。
+          view !== "live" && (
             <div className="banner warn global">
               <span>
                 识别模型还没下载，开始会议前先下载（约{" "}
@@ -1273,9 +1529,9 @@ export function App() {
                 {micUsers.some((user) => user.pid === meetingApps[0].pid)
                   ? " 正在使用麦克风"
                   : " 正在运行"}
-                ，要开始记录吗？
+                ，要开始会议吗？
               </span>
-              <button onClick={() => void startMeeting()}>开始记录</button>
+              <button onClick={() => void startMeeting()}>开始会议</button>
               <button onClick={() => setDetectDismissed(true)}>不用</button>
             </div>
           )}
@@ -1294,6 +1550,10 @@ export function App() {
             partials={partials}
             snapshots={snapshots}
             snapshotBusy={snapshotBusy}
+            model={settings?.asrModel ?? ""}
+            modelMissing={modelMissing}
+            modelDownload={modelDownload}
+            onModelDownloadSettled={settleModelDownload}
             busy={meetingBusy}
             error={meetingError}
             onStart={() => void startMeeting()}
@@ -1365,7 +1625,7 @@ export function App() {
             onDeleteKey={() => void deleteKey()}
             onCheck={() => void checkProvider()}
             onFetchModels={() => void fetchModels()}
-            onSave={() => void saveSettings()}
+            saveState={saveState}
             onOpenDataDir={openDataDir}
             onToggleMic={() => void toggleMic()}
             onToggleSystemAudio={() => void toggleSystemAudio()}
@@ -1386,6 +1646,87 @@ export function App() {
             onToggleSpeak={(enabled) => void toggleSpeak(enabled)}
           />
         ) : null}
+
+        {view === "live" && result && meeting.state === "idle" && (
+          <div className="result-overlay" role="dialog" aria-modal="true">
+            <div className="result-card">
+              <div className="result-head">
+                <div>
+                  <h2>{result.session.title}</h2>
+                  <div className="result-meta">
+                    <span>{formatDuration(result.elapsed)}</span>
+                    <span>{result.session.lines.length} 句</span>
+                    <span>
+                      {result.session.notes ? "纪要已生成" : "纪要生成中…"}
+                    </span>
+                  </div>
+                </div>
+                <button className="ghost small" onClick={closeResult}>
+                  关闭
+                </button>
+              </div>
+
+              {result.session.notes ? (
+                <>
+                  {result.session.notes.summary && (
+                    <p className="result-summary">
+                      {result.session.notes.summary}
+                    </p>
+                  )}
+                  {result.session.notes.conclusions.length > 0 && (
+                    <div className="result-block">
+                      <h3>结论</h3>
+                      <ul>
+                        {result.session.notes.conclusions
+                          .slice(0, 4)
+                          .map((item, index) => (
+                            <li key={index}>{item.text}</li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
+                  {result.session.notes.todos.length > 0 && (
+                    <div className="result-block">
+                      <h3>待办</h3>
+                      <ul>
+                        {result.session.notes.todos
+                          .slice(0, 4)
+                          .map((item, index) => (
+                            <li key={index}>
+                              {item.text}
+                              {item.owner && (
+                                <span className="muted"> · {item.owner}</span>
+                              )}
+                            </li>
+                          ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="result-pending">
+                  逐字稿已保存；纪要还在生成，生成后会在这里自动补上。没有配置
+                  AI 服务时只保存逐字稿。
+                </p>
+              )}
+
+              <div className="result-actions">
+                <button className="ghost" onClick={openResultTranscript}>
+                  查看逐字稿
+                </button>
+                <button className="ghost" onClick={openResultTodos}>
+                  去待办
+                </button>
+                <button className="ghost" onClick={() => void exportResult()}>
+                  导出 Markdown
+                </button>
+                <button className="primary" onClick={copyResult}>
+                  复制纪要
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {pttOn && (
           <div className="ptt-badge">同传收音中… 松开右 Option 结束</div>

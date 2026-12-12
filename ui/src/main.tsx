@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { App } from "./App";
 import { SubtitleView } from "./SubtitleView";
 import "./styles.css";
+import "./design-system.css";
 
 // 同一个前端入口服务两个窗口：`?window=subtitle` 是悬浮字幕，其余是主窗口。
 const subtitleWindow =

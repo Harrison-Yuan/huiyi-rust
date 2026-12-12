@@ -10,10 +10,24 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`;
 }
 
+interface Props {
+  model: string;
+  /** 后台已经在下载时，从全局 model-progress 传进来，任何页面都能看到进度。 */
+  progress?: { downloaded: number; total: number } | null;
+  downloading?: boolean;
+  /** 下载结束（完成、失败或取消）时通知外层清掉全局状态。 */
+  onSettled?: () => void;
+}
+
 /// 识别模型的下载状态与入口：没有它就没法开始会议，设置页与首次引导共用。
-export function ModelDownloadRow({ model }: { model: string }) {
+export function ModelDownloadRow({
+  model,
+  progress: externalProgress,
+  downloading,
+  onSettled,
+}: Props) {
   const [status, setStatus] = useState<ModelFileStatus | null>(null);
-  const [progress, setProgress] = useState<{
+  const [localProgress, setLocalProgress] = useState<{
     downloaded: number;
     total: number;
   } | null>(null);
@@ -36,7 +50,7 @@ export function ModelDownloadRow({ model }: { model: string }) {
     const stops: Array<() => void> = [];
     listen<ModelProgressPayload>("model-progress", (event) => {
       if (event.payload.model !== model) return;
-      setProgress({
+      setLocalProgress({
         downloaded: event.payload.downloaded,
         total: event.payload.total,
       });
@@ -52,7 +66,7 @@ export function ModelDownloadRow({ model }: { model: string }) {
   const download = async () => {
     setBusy(true);
     setNote(null);
-    setProgress({
+    setLocalProgress({
       downloaded: status?.verifiedBytes ?? 0,
       total: status?.totalBytes ?? 0,
     });
@@ -66,15 +80,22 @@ export function ModelDownloadRow({ model }: { model: string }) {
       refresh();
     } finally {
       setBusy(false);
-      setProgress(null);
+      setLocalProgress(null);
+      onSettled?.();
     }
   };
 
   const cancel = () => {
     setNote("正在取消…");
-    api.cancelModelDownload().catch(() => {});
+    api
+      .cancelModelDownload()
+      .catch(() => {})
+      .finally(() => onSettled?.());
   };
 
+  // 自己点的下载和别处（首次引导 / 实时面板）发起的下载可能同时存在，按同一份状态显示。
+  const active = busy || !!downloading;
+  const progress = localProgress ?? externalProgress ?? null;
   const percent =
     progress && progress.total > 0
       ? Math.min(100, (progress.downloaded / progress.total) * 100)
@@ -96,7 +117,7 @@ export function ModelDownloadRow({ model }: { model: string }) {
               : ""}
           </span>
         )}
-        {busy ? (
+        {active ? (
           <button className="ghost small" onClick={cancel}>
             取消下载
           </button>
@@ -106,7 +127,7 @@ export function ModelDownloadRow({ model }: { model: string }) {
           </button>
         )}
       </div>
-      {busy && progress && (
+      {active && progress && (
         <div className="model-bar">
           <span className="track">
             <span className="fill" style={{ width: `${percent}%` }} />

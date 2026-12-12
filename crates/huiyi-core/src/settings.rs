@@ -172,7 +172,8 @@ impl Default for AppSettings {
             providers: Vec::new(),
             active_provider_id: None,
             target: "auto".into(),
-            display: DisplayMode::Notes,
+            // 字幕是这类工具最直观的价值，开会默认就把它摆出来；不想要可在设置里关掉。
+            display: DisplayMode::Subtitles,
             ui_language: "auto".into(),
             listen_mic: true,
             listen_mic_id: None,

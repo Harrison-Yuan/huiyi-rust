@@ -22,8 +22,8 @@ interface Props {
   onFinish: () => void;
 }
 
-/// 首次启动的三步：授权 → 下载识别模型 →（可选）AI 与同传。
-/// 不配置 AI 也能记录逐字稿与免费翻译，所以只有权限和模型算必需。
+/// 首次启动两步：授权 → 下载识别模型（可跳过，进入后在实时面板继续下载）。
+/// 不配置 AI 也能记录逐字稿与免费翻译，所以 AI 不占步骤，只在页脚提一句。
 export function SetupView({ settings, platform, onFinish }: Props) {
   const [permissions, setPermissions] = useState<MediaPermissionStatus | null>(
     null,
@@ -194,31 +194,23 @@ export function SetupView({ settings, platform, onFinish }: Props) {
 
         <section className="card setup-card">
           <h2>
-            <span className="setup-index">2</span>下载识别模型
+            <span className="setup-index">2</span>下载识别模型（可稍后）
           </h2>
           <p className="muted">
-            首次使用需要下载一次（约 240 MB），之后开会不用联网。
+            逐字稿在本机识别，首次使用需要下载一次（约 240 MB），之后开会不用联网；现在不下载也能先进入。
           </p>
           <ModelDownloadRow model={settings.asrModel} />
-        </section>
-
-        <section className="card setup-card">
-          <h2>
-            <span className="setup-index">3</span>可选：AI 与同传
-          </h2>
-          <p className="muted">
-            不配置也能记录逐字稿、用免费翻译看字幕；配置 AI
-            服务后可以生成纪要和更准的翻译，同声传译还需要安装 BlackHole。
-          </p>
-          <p className="hint">进入后可以在「设置」里随时配置。</p>
         </section>
       </div>
 
       <footer className="setup-foot">
         {note && <p className="hint">{note}</p>}
+        <p className="hint">
+          AI 纪要与同传可以稍后在「设置」里配置，不影响现在开始使用。
+        </p>
         {!modelReady && (
           <p className="hint">
-            识别模型还没下载，现在进入也可以，下次开始会议前会再提醒。
+            进入后可以在实时面板里继续下载识别模型，下载完再开会议即可。
           </p>
         )}
         <div className="button-row centered">

@@ -8,6 +8,7 @@ import type {
   AppInfo,
   AppSettings,
   AudioDevices,
+  DataDirStatus,
   GlossaryTerm,
   HotkeyStatus,
   MediaPermissionStatus,
@@ -54,7 +55,8 @@ interface Props {
   onDeleteKey: () => void;
   onCheck: () => void;
   onFetchModels: () => void;
-  onSave: () => void;
+  /** 自动保存状态：改动即保存，不再有保存按钮。 */
+  saveState: "idle" | "saving" | "saved";
   onOpenDataDir: () => void;
   onToggleMic: () => void;
   onToggleSystemAudio: () => void;
@@ -75,52 +77,71 @@ interface Props {
   onToggleSpeak: (enabled: boolean) => void;
 }
 
+type SettingsTab = "general" | "notes" | "devices" | "sync" | "about";
+
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
+  { id: "general", label: "常规" },
+  { id: "notes", label: "纪要" },
+  { id: "devices", label: "设备与权限" },
+  { id: "sync", label: "同步" },
+  { id: "about", label: "关于" },
+];
+
 export function SettingsView(props: Props) {
   const { settings, providerDraft, presets } = props;
   const preset = presets.find((item) => item.id === providerDraft?.preset);
   const modelOptions =
     props.models.length > 0 ? props.models : (preset?.models ?? []);
+  // 日常项、低频项分开，避免四十个开关一次铺在眼前。
+  const [tab, setTab] = useState<SettingsTab>("general");
+
+  // 离开「设备与权限」就停掉试听：看不到电平却还在采集，会让人以为设置没生效。
+  useEffect(() => {
+    if (tab === "devices") return;
+    if (props.micOn) props.onToggleMic();
+    if (props.systemAudioOn) props.onToggleSystemAudio();
+  }, [tab, props.micOn, props.systemAudioOn, props.onToggleMic, props.onToggleSystemAudio]);
 
   return (
     <div className="settings">
       <header className="page-head">
         <div>
           <h1>设置</h1>
-          <p className="muted">设置保存在本机，密钥只写入 macOS Keychain。</p>
+          <p className="muted">
+            改动会自动保存到本机；密钥只写入 macOS Keychain。
+          </p>
         </div>
-        <div className="head-actions">
-          <button
-            className="primary"
-            onClick={props.onSave}
-            disabled={!!props.busy}
-          >
-            保存设置
-          </button>
-        </div>
+        <span className={`save-state ${props.saveState}`}>
+          {props.saveState === "saving"
+            ? "正在保存…"
+            : props.saveState === "saved"
+              ? "已保存"
+              : "自动保存"}
+        </span>
       </header>
+
+      <nav className="settings-tabs" role="tablist" aria-label="设置分类">
+        {SETTINGS_TABS.map((item) => (
+          <button
+            key={item.id}
+            role="tab"
+            aria-selected={tab === item.id}
+            className={`settings-tab ${tab === item.id ? "active" : ""}`}
+            onClick={() => setTab(item.id)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
 
       {props.error && <div className="banner error">{props.error}</div>}
       {props.message && <div className="banner ok">{props.message}</div>}
 
       <div className="settings-grid">
+        {tab === "general" && (
+        <>
         <section className="card">
-          <h2>界面与收听</h2>
-
-          <Field label="界面语言">
-            <select
-              value={settings.uiLanguage}
-              onChange={(event) =>
-                props.onChange({ uiLanguage: event.target.value })
-              }
-            >
-              <option value="auto">跟随系统</option>
-              <option value="zh-CN">简体中文</option>
-              <option value="zh-TW">繁體中文</option>
-              <option value="en">English</option>
-              <option value="ja">日本語</option>
-              <option value="ko">한국어</option>
-            </select>
-          </Field>
+          <h2>翻译</h2>
 
           <Field label="翻译成">
             <select
@@ -162,6 +183,10 @@ export function SettingsView(props: Props) {
               <option value="bing">必应翻译</option>
             </select>
           </Field>
+        </section>
+
+        <section className="card">
+          <h2>会议与识别</h2>
 
           <Field label="发言人显示">
             <select
@@ -256,16 +281,31 @@ export function SettingsView(props: Props) {
           />
 
           <ModelDownloadRow model={settings.asrModel} />
-
-          <LaunchAtLoginRow settings={settings} onChange={props.onChange} />
         </section>
+        </>
+        )}
 
-        <SubtitleCard settings={settings} onChange={props.onChange} />
+        {tab === "general" && (
+          <section className="card">
+            <h2>启动</h2>
+            <LaunchAtLoginRow settings={settings} onChange={props.onChange} />
+          </section>
+        )}
+        {tab === "general" && (
+          <SubtitleCard settings={settings} onChange={props.onChange} />
+        )}
 
-        <HotkeyCard platform={props.info?.platform ?? ""} />
+        {tab === "general" && <StorageCard />}
 
-        <PermissionCard platform={props.info?.platform ?? ""} />
+        {tab === "devices" && (
+          <HotkeyCard platform={props.info?.platform ?? ""} />
+        )}
 
+        {tab === "devices" && (
+          <PermissionCard platform={props.info?.platform ?? ""} />
+        )}
+
+        {tab === "notes" && (
         <section className="card">
           <h2>纪要模板</h2>
           <Field label="默认模板">
@@ -323,7 +363,9 @@ export function SettingsView(props: Props) {
             自己的模板只保存关注点和分区要求；内置模板始终可用。
           </p>
         </section>
+        )}
 
+        {tab === "general" && (
         <section className="card">
           <h2>词库</h2>
           <p className="muted">
@@ -335,7 +377,9 @@ export function SettingsView(props: Props) {
             onDelete={props.onDeleteGlossaryTerm}
           />
         </section>
+        )}
 
+        {tab === "notes" && (
         <section className="card ai-card">
           <div className="card-head">
             <h2>AI 服务</h2>
@@ -467,60 +511,22 @@ export function SettingsView(props: Props) {
             <p className="muted">还没有设置 AI 服务。</p>
           )}
         </section>
+        )}
 
-        <section className="card">
-          <h2>系统声音测试</h2>
-          <p className="muted">
-            用 ScreenCaptureKit
-            读取电脑正在播放的声音，只计算电平，不保存、不上传。第一次使用需要在系统设置里允许「屏幕与系统录音」。
-          </p>
-          <div className={`level-track ${props.systemAudioOn ? "on" : ""}`}>
-            <div
-              className="level-fill"
-              style={{ width: `${Math.round(props.systemAudioLevel * 100)}%` }}
-            />
-          </div>
-          <div className="button-row">
-            <button
-              className={props.systemAudioOn ? "ghost" : "primary"}
-              onClick={props.onToggleSystemAudio}
-            >
-              {props.systemAudioOn ? "停止监听" : "开始监听"}
-            </button>
-            <span className="muted">
-              {props.systemAudioOn ? "正在读取电脑声音" : "未开始"}
-            </span>
-          </div>
-          {props.systemAudioError && (
-            <p className="error-text">{props.systemAudioError}</p>
-          )}
-        </section>
+        {tab === "devices" && (
+          <InputCheckCard
+            micOn={props.micOn}
+            micLevel={props.micLevel}
+            micError={props.micError}
+            onToggleMic={props.onToggleMic}
+            systemAudioOn={props.systemAudioOn}
+            systemAudioLevel={props.systemAudioLevel}
+            systemAudioError={props.systemAudioError}
+            onToggleSystemAudio={props.onToggleSystemAudio}
+          />
+        )}
 
-        <section className="card">
-          <h2>麦克风测试</h2>
-          <p className="muted">
-            只读取默认输入设备的电平，不保存、不上传。系统音频采集在下一阶段接入。
-          </p>
-          <div className={`level-track ${props.micOn ? "on" : ""}`}>
-            <div
-              className="level-fill"
-              style={{ width: `${Math.round(props.micLevel * 100)}%` }}
-            />
-          </div>
-          <div className="button-row">
-            <button
-              className={props.micOn ? "ghost" : "primary"}
-              onClick={props.onToggleMic}
-            >
-              {props.micOn ? "停止监听" : "开始监听"}
-            </button>
-            <span className="muted">
-              {props.micOn ? "正在读取麦克风" : "未开始"}
-            </span>
-          </div>
-          {props.micError && <p className="error-text">{props.micError}</p>}
-        </section>
-
+        {tab === "devices" && (
         <section className="card">
           <h2>虚拟麦克风</h2>
           <p className="muted">
@@ -604,41 +610,50 @@ export function SettingsView(props: Props) {
             </p>
           )}
         </section>
+        )}
 
-        <section className="card">
-          <SyncCard />
-        </section>
+        {tab === "sync" && (
+          <section className="card">
+            <SyncCard />
+          </section>
+        )}
 
-        <section className="card">
-          <PairingCard />
-        </section>
+        {tab === "sync" && (
+          <section className="card">
+            <PairingCard />
+          </section>
+        )}
 
-        <section className="card">
-          <VoiceCloneCard />
-        </section>
+        {tab === "about" && (
+          <section className="card">
+            <VoiceCloneCard />
+          </section>
+        )}
 
-        <section className="card">
-          <UpdateCard version={props.info?.version ?? null} />
-        </section>
+        {tab === "about" && (
+          <section className="card">
+            <UpdateCard version={props.info?.version ?? null} />
+          </section>
+        )}
 
-        <section className="card">
-          <h2>状态</h2>
-          <dl className="info-list">
-            <dt>平台</dt>
-            <dd>{props.info?.platform ?? "—"}</dd>
-            <dt>内核版本</dt>
-            <dd>{props.info?.version ?? "—"}</dd>
-            <dt>数据目录</dt>
-            <dd className="mono">{props.info?.dataDir ?? "—"}</dd>
-            <dt>模型目录</dt>
-            <dd className="mono">{props.info?.modelsDir ?? "—"}</dd>
-            <dt>系统音频</dt>
-            <dd>{props.info?.systemAudio ?? "—"}</dd>
-          </dl>
-          <button className="ghost" onClick={props.onOpenDataDir}>
-            打开数据目录
-          </button>
-        </section>
+        {tab === "about" && (
+          <section className="card">
+            <h2>关于</h2>
+            <dl className="info-list">
+              <dt>平台</dt>
+              <dd>{props.info?.platform ?? "—"}</dd>
+              <dt>内核版本</dt>
+              <dd>{props.info?.version ?? "—"}</dd>
+              <dt>模型目录</dt>
+              <dd className="mono">{props.info?.modelsDir ?? "—"}</dd>
+              <dt>系统音频</dt>
+              <dd>{props.info?.systemAudio ?? "—"}</dd>
+            </dl>
+            <button className="ghost" onClick={props.onOpenDataDir}>
+              打开数据目录
+            </button>
+          </section>
+        )}
       </div>
     </div>
   );
@@ -2189,5 +2204,173 @@ function Toggle({
         onChange={(event) => onChange(event.target.checked)}
       />
     </label>
+  );
+}
+
+/// 输入检查：麦克风与电脑声音的电平，合并成一张卡，默认只放设备页。
+function InputCheckCard({
+  micOn,
+  micLevel,
+  micError,
+  onToggleMic,
+  systemAudioOn,
+  systemAudioLevel,
+  systemAudioError,
+  onToggleSystemAudio,
+}: {
+  micOn: boolean;
+  micLevel: number;
+  micError: string | null;
+  onToggleMic: () => void;
+  systemAudioOn: boolean;
+  systemAudioLevel: number;
+  systemAudioError: string | null;
+  onToggleSystemAudio: () => void;
+}) {
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>输入检查</h2>
+        <span className="pill">只看电平 · 不保存</span>
+      </div>
+      <p className="muted">
+        开始会议前想确认声音能不能进来时用；第一次读电脑声音需要在系统设置里允许「屏幕与系统录音」。
+      </p>
+
+      <div className="status-row">
+        <span>麦克风</span>
+        <span className="muted">{micOn ? "正在读取" : "未开始"}</span>
+      </div>
+      <div className={`level-track ${micOn ? "on" : ""}`}>
+        <div
+          className="level-fill"
+          style={{ width: `${Math.round(micLevel * 100)}%` }}
+        />
+      </div>
+      <div className="button-row">
+        <button className={micOn ? "ghost" : "primary"} onClick={onToggleMic}>
+          {micOn ? "停止麦克风" : "检查麦克风"}
+        </button>
+      </div>
+      {micError && <p className="error-text">{micError}</p>}
+
+      <div className="status-row">
+        <span>电脑声音</span>
+        <span className="muted">{systemAudioOn ? "正在读取" : "未开始"}</span>
+      </div>
+      <div className={`level-track ${systemAudioOn ? "on" : ""}`}>
+        <div
+          className="level-fill"
+          style={{ width: `${Math.round(systemAudioLevel * 100)}%` }}
+        />
+      </div>
+      <div className="button-row">
+        <button
+          className={systemAudioOn ? "ghost" : "primary"}
+          onClick={onToggleSystemAudio}
+        >
+          {systemAudioOn ? "停止电脑声音" : "检查电脑声音"}
+        </button>
+      </div>
+      {systemAudioError && <p className="error-text">{systemAudioError}</p>}
+    </section>
+  );
+}
+
+/// 数据目录：默认在系统位置，也可以搬到别的磁盘；重启后生效。
+function StorageCard() {
+  const [status, setStatus] = useState<DataDirStatus | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = () => {
+    api
+      .dataDirStatus()
+      .then(setStatus)
+      .catch((reason) => setError(String(reason)));
+  };
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  const choose = async () => {
+    setError(null);
+    setNote(null);
+    let picked: string | null = null;
+    try {
+      picked = await api.pickDataFolder();
+    } catch (reason) {
+      setError(String(reason));
+      return;
+    }
+    if (!picked) return;
+    setBusy("正在复制数据…");
+    try {
+      setNote(await api.setDataDir(picked));
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const reset = async () => {
+    setError(null);
+    setNote(null);
+    setBusy("正在恢复默认…");
+    try {
+      setNote(await api.setDataDir(null));
+      await refresh();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const pending = status && status.configured !== status.current;
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>数据与存储</h2>
+        <span className="pill">{status?.custom ? "自定义目录" : "默认目录"}</span>
+      </div>
+      <p className="muted">
+        设置、会议记录与识别模型都放在这个目录里。换目录会把现有数据复制过去，旧目录保留，可以自行删除。
+      </p>
+
+      <div className="status-row">
+        <span>当前目录</span>
+        <span className="mono">{status?.current ?? "读取中…"}</span>
+      </div>
+      {pending && (
+        <div className="status-row">
+          <span>重启后使用</span>
+          <span className="mono">{status?.configured}</span>
+        </div>
+      )}
+
+      <div className="button-row">
+        <button className="ghost" disabled={!!busy} onClick={() => void choose()}>
+          {busy ?? "更改目录…"}
+        </button>
+        {status?.custom && (
+          <button className="ghost" disabled={!!busy} onClick={() => void reset()}>
+            恢复默认
+          </button>
+        )}
+      </div>
+
+      <p className="hint">
+        选择空文件夹或已有的会译数据目录；改完需要重启会译才生效。API Key
+        存在系统钥匙串里，不受影响。
+      </p>
+      {note && <p className="hint">{note}</p>}
+      {error && <p className="error-text">{error}</p>}
+    </section>
   );
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { voiceNumbersFromLines } from "./format";
+import { ModelDownloadRow } from "./ModelDownloadRow";
 import type {
   MeetingMode,
   MeetingNotes,
@@ -29,6 +30,12 @@ interface Props {
   /** 已经插进这场会议的截图，`url` 是 data URL。 */
   snapshots: Array<{ id: string; t: number; url: string }>;
   snapshotBusy: boolean;
+  /** 当前识别模型；没下载时直接在面板里给出下载入口。 */
+  model: string;
+  modelMissing: boolean;
+  /** 后台下载进度（可能是在首次引导里发起的）。 */
+  modelDownload: { model: string; downloaded: number; total: number } | null;
+  onModelDownloadSettled: () => void;
   busy: boolean;
   error: string | null;
   onStart: () => void;
@@ -50,6 +57,10 @@ export function LiveView({
   partials,
   snapshots,
   snapshotBusy,
+  model,
+  modelMissing,
+  modelDownload,
+  onModelDownloadSettled,
   busy,
   error,
   onStart,
@@ -81,24 +92,23 @@ export function LiveView({
     <section className="live">
       <header className="live-head">
         <div>
-          <h1>实时面板</h1>
+          <p className="live-eyebrow">实时面板</p>
+          <h1>{active ? "正在收听" : "准备好，就开始"}</h1>
           <p className="live-sub">
             {active
               ? room
-                ? "正在收听：麦克风里的每个人按声音分开，逐字稿实时写入会议记录。"
-                : "正在收听：电脑里的声音和麦克风会分别识别，逐字稿实时写入会议记录。"
-              : room
-                ? "点「开始会议」后，共用麦克风里的每个人会按声音分开记录。"
-                : "点「开始会议」后，电脑里播放的声音和麦克风会一起听。"}
+                ? "麦克风里的每个人按声音分开，逐字稿实时写入会议记录。"
+                : "电脑里的声音和麦克风会分别识别，逐字稿实时写入会议记录。"
+              : "电脑里播放的声音和你的麦克风会一起听，结束后自动生成纪要与待办。"}
           </p>
         </div>
         <div className="live-status">
           <span
             className={`live-dot ${running ? "on" : paused ? "paused" : ""}`}
           />
-          <span>{running ? "收听中" : paused ? "已暂停" : "未开始"}</span>
+          <span>{running ? "收听中" : paused ? "已暂停" : "待机"}</span>
           {active && room && <span className="live-mode-tag">线下多人</span>}
-          <b className="live-clock">{clock(elapsed)}</b>
+          {active && <b className="live-clock">{clock(elapsed)}</b>}
         </div>
       </header>
 
@@ -109,8 +119,27 @@ export function LiveView({
         </div>
       )}
 
-      {!active && (
-        <div className="live-mode">
+      {!active && modelMissing && (
+        <section className="card live-model">
+          <div>
+            <h2>先下载识别模型</h2>
+            <p className="muted">
+              逐字稿在本机识别，第一次用需要先下载模型；下载完就能开始会议，之后不用再等。
+            </p>
+          </div>
+          <ModelDownloadRow
+            model={model}
+            progress={
+              modelDownload?.model === model ? modelDownload : null
+            }
+            downloading={modelDownload?.model === model}
+            onSettled={onModelDownloadSettled}
+          />
+        </section>
+      )}
+
+      {!active && lines.length === 0 ? (
+        <div className="live-hero">
           <div className="segmented" role="group" aria-label="会议形式">
             <button
               type="button"
@@ -127,47 +156,50 @@ export function LiveView({
               线下多人
             </button>
           </div>
-          <span className="live-mode-hint">
+          <p className="live-mode-hint">
             {room
               ? "大家共用一支麦克风：按声音区分发言人，不采集电脑声音。"
               : "线上会议：电脑里的声音算「对方」，麦克风里的你算「我」。"}
-          </span>
-        </div>
-      )}
-
-      <div className="live-controls">
-        {!active ? (
-          <button className="primary" disabled={busy} onClick={onStart}>
-            {busy ? "正在加载识别模型…" : "开始会议"}
+          </p>
+          <button
+            className="live-start"
+            disabled={busy || modelMissing}
+            onClick={onStart}
+          >
+            {modelMissing
+              ? "先下载识别模型"
+              : busy
+                ? "正在加载识别模型…"
+                : "开始会议"}
           </button>
-        ) : (
-          <>
-            <button
-              className="primary"
-              disabled={busy}
-              onClick={() => onPause(running)}
-            >
-              {running ? "暂停" : "继续"}
-            </button>
-            <button className="ghost" disabled={busy} onClick={onStop}>
-              停止并保存
-            </button>
-            <button
-              className={`ghost ${micEnabled ? "" : "off"}`}
-              onClick={onToggleMic}
-            >
-              {micEnabled ? "麦克风开" : "麦克风关"}
-            </button>
-            <button
-              className="ghost"
-              disabled={snapshotBusy}
-              onClick={onSnapshot}
-            >
-              {snapshotBusy ? "选区截图…" : "截图插入"}
-            </button>
-          </>
-        )}
-      </div>
+        </div>
+      ) : active ? (
+        <div className="live-controls">
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={() => onPause(running)}
+          >
+            {running ? "暂停" : "继续"}
+          </button>
+          <button className="ghost" disabled={busy} onClick={onStop}>
+            停止并保存
+          </button>
+          <button
+            className={`ghost ${micEnabled ? "" : "off"}`}
+            onClick={onToggleMic}
+          >
+            {micEnabled ? "麦克风开" : "麦克风关"}
+          </button>
+          <button
+            className="ghost"
+            disabled={snapshotBusy}
+            onClick={onSnapshot}
+          >
+            {snapshotBusy ? "选区截图…" : "截图插入"}
+          </button>
+        </div>
+      ) : null}
 
       {snapshots.length > 0 && (
         <div className="live-snips">
@@ -180,6 +212,8 @@ export function LiveView({
         </div>
       )}
 
+      {(active || lines.length > 0) && (
+        <>
       <div className="live-tabs">
         <button
           className={tab === "transcript" ? "active" : ""}
@@ -331,6 +365,8 @@ export function LiveView({
             </ol>
           )}
         </div>
+      )}
+        </>
       )}
     </section>
   );
